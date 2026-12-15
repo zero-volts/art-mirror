@@ -47,7 +47,7 @@ Wayland and KMSDRM both displayed images over HDMI. The KMSDRM test confirmed de
 PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -q
 ```
 
-**V0.1 result: 144/144.** No native SDL, display, camera or real timers required.
+**Pre-T04 V0.1 baseline: 144/144.** No native SDL, display, camera or real timers required.
 
 | Module | Tests | Functional Coverage |
 |---|---:|---|
@@ -80,9 +80,44 @@ SDL_VIDEODRIVER=dummy PYTHONPATH=src .venv/bin/python examples/02-sdl-renderer/v
 SDL_VIDEODRIVER=dummy PYTHONPATH=src .venv/bin/python examples/03-gallery/verify_dummy.py
 ```
 
+## T04.1/T04.2 — Texture Limits and Configurable Fitting (2026-12-15)
+
+An integrated gallery run on Raspberry Pi 3B+ using Wayland/OpenGL reported a 2048×2048 texture limit. A valid portrait JPEG (1920×2644) previously failed at texture creation and terminated the gallery. After adding bounds-aware in-memory downscaling, the same device reported:
+
+```text
+video=wayland renderer=opengl accelerated=True output=900x1600 rotation=0 fit=cover max_texture=2048x2048
+Image resized for texture limit: <local image> | 1920x2644 -> 1487x2048
+Image presented: <local image>
+```
+
+The supplied excerpt shows nine successful presentations out of ten discovered candidates, including six presentations after the resized image; sequential playback continued with a 30-second configured interval. This confirms the previously failing oversized JPEG was presented and playback continued. The excerpt does not establish a full cycle, long-term stability or memory usage. Original file paths and filenames are omitted for privacy. The logged run was in cover mode. A subsequent physical Raspberry Pi Wayland run with contain was reported to display the previously cropped images correctly. Some images appeared smaller than desired in contain mode; this is expected when their aspect ratio differs from the output. Per-image automatic fitting is a potential enhancement, not implemented or validated at this point.
+
+On the development Mac, the updated unit suite passed **163/163** tests (19 additional tests over the pre-T04 baseline). The native dummy integration test with an emulated maximum texture size of 2048×2048 passed for synthetic JPEG, RGBA PNG and indexed PNG with palette transparency (each 1920×2644, downscaled to 1487×2048). Pixel readback verified contain margins, visible image pixels and transparency where applicable. Source bytes remained unchanged. The earlier CLI, invalid-image and 90/270-degree rotation checks also passed; the contain rotation geometry is covered by unit tests. This is real SDL software-backend testing, not independent certification of the Pi's hardware renderer.
+
+```bash
+SDL_VIDEODRIVER=dummy PYTHONPATH=src .venv/bin/python examples/03-gallery/verify_dummy.py
+PYTHONPATH=src python3 -m unittest discover -s tests -q
+```
+
+Pending: visually verify contain on rotated KMSDRM, exercise both oversized JPEG and PNG on the target, measure memory during full-size decode/scaling, and complete the T04 stability criteria.
+
+## T04.3 — Adaptive Image Fitting (2026-12-15)
+
+Auto mode selects cover when the estimated crop is at or below the configured limit (default 40%) and contain otherwise. The calculation uses the effective texture and logical output aspect ratios; integer pixel rounding may introduce a small difference from the estimate. The explicit cover and contain modes are unchanged.
+
+- Unit tests: **179/179 passed** (16 additional tests covering configuration, geometric crop estimates, 0/100 and inclusive boundary behavior, renderer composition, output resize and rotation).
+- Native SDL dummy test: real 450×800 output; generated 600×800 (25% crop), 640×640 (43.75% crop) and 750×800 (40% crop) PNGs selected cover, contain and cover, respectively. Pixel readback verified full presentation or black margins as expected. Previous native CLI, rotation and texture-limit checks also passed.
+- The current project configuration starts in auto mode at 40%; missing fit remains cover for backward compatibility.
+- Physical Raspberry Pi Wayland: automatic adaptation of images was reported to work correctly with the updated auto configuration. No per-image logs or quantitative measurements were supplied for this run. Rotated KMSDRM verification remains pending. The heuristic is based only on aspect ratio, not content, and cannot guarantee that important details will never be cropped.
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -q
+SDL_VIDEODRIVER=dummy PYTHONPATH=src .venv/bin/python examples/03-gallery/verify_dummy.py
+```
+
 ## Pending Validation
 
-- [ ] Integrated gallery, cover fit, portrait presentation and physical HDMI rotation with KMSDRM.
+- [ ] Integrated gallery, cover/contain/auto fit, portrait presentation and physical HDMI rotation with KMSDRM.
 - [ ] Local Esc, SSH interruption and desktop restoration.
 - [ ] At least 50 accelerated changes and a session of at least 30 minutes using production configuration; extend duration if necessary.
 - [ ] Available RAM, RSS, peak memory, CPU, swap, high-resolution images and stability.

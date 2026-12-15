@@ -7,13 +7,14 @@ The architecture also accounts for a future mirror mode with a camera and proxim
 ## Features
 
 - Local JPEG and PNG image gallery.
-- Fullscreen portrait presentation with centered cover cropping, without distortion or animations.
+- Fullscreen portrait presentation with configurable cover, contain or adaptive fitting, without aspect-ratio distortion or animations.
+- Automatic in-memory downscaling when images exceed the renderer's maximum texture dimensions.
 - Automatic image changes at a configurable interval.
 - Random or sequential playback, without repeating an image within the same cycle.
 - SDL2 rendering with backend selection and acceleration diagnostics.
 - Explicit 90° or 270° rotation for landscape outputs.
 - Invalid image handling, a black screen when no images are available, and console logging.
-- Modular Python implementation with 144 unit tests.
+- Modular Python implementation with 179 unit tests.
 
 ## Platforms
 
@@ -66,7 +67,9 @@ Configuration is loaded at startup. The `config.json` file defines the gallery s
 {
   "images_directory": "images",
   "interval_seconds": 30,
-  "order": "sequential"
+  "order": "sequential",
+  "fit": "auto",
+  "auto_crop_limit_percent": 40
 }
 ```
 
@@ -75,6 +78,10 @@ Configuration is loaded at startup. The `config.json` file defines the gallery s
 | images_directory | images | Absolute path or path relative to the JSON file. |
 | interval_seconds | 600 | Positive, finite number of seconds between image changes. |
 | order | random | random shuffles each cycle; sequential sorts by case-insensitive filename. |
+| fit | cover | cover fills the output with centered cropping; contain displays the complete image with black margins when needed; auto selects one of the two per image. |
+| auto_crop_limit_percent | 40 | Maximum estimated percentage of source image area that cover may crop in auto mode (0–100, inclusive). |
+
+For posters or photographs where all content must remain visible, set `"fit": "contain"` and restart. With `"fit": "auto"`, the renderer calculates the estimated cover crop from the texture and logical output aspect ratios: it selects cover at or below the configured limit and contain otherwise. The default limit is 40%; a smaller value preserves more of the image. This is geometric fitting, not content or subject detection. Each new auto-mode presentation logs the estimated crop and selected mode. Texture-limit downscaling is independent of fitting and does not modify the original files.
 
 CLI options:
 

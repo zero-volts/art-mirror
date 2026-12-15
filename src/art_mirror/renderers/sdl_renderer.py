@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from ..geometry import SUPPORTED_ROTATIONS, cover_rect, destination_rect, logical_size
+from ..geometry import (DEFAULT_AUTO_CROP_LIMIT_PERCENT, SUPPORTED_FITS, SUPPORTED_ROTATIONS,
+                        adaptive_fit, bounded_texture_size, contain_rect, cover_rect,
+                        destination_rect, logical_size, validate_auto_crop_limit_percent)
 from ..renderer import InvalidImageError, RendererError, RendererEvent
 
 
@@ -55,11 +57,17 @@ def _is_file_error(path: Path, message: str) -> bool:
 class SDLRenderer:
     """Own a single SDL window, renderer and current image texture."""
 
-    def __init__(self, *, fullscreen: bool = True, rotation: int = 0) -> None:
+    def __init__(self, *, fullscreen: bool = True, rotation: int = 0, fit: str = "cover",
+                 auto_crop_limit_percent: float = DEFAULT_AUTO_CROP_LIMIT_PERCENT) -> None:
         if type(rotation) is not int or rotation not in SUPPORTED_ROTATIONS:
             raise ValueError("Rotation must be 0, 90 or 270 degrees")
         if not fullscreen and rotation != 0:
             raise ValueError("Rotation is only supported in fullscreen")
+        if fit not in SUPPORTED_FITS:
+            raise ValueError("Fit must be 'cover', 'contain' or 'auto'")
+        self._fit = fit
+        self._auto_crop_limit_percent = validate_auto_crop_limit_percent(auto_crop_limit_percent)
+        self._max_texture_width = self._max_texture_height = 0
         self._fullscreen = fullscreen
         self._rotation = rotation
         self._sdl = None
@@ -109,11 +117,14 @@ class SDLRenderer:
         info = sdl.SDL_RendererInfo()
         self._check(sdl.SDL_GetRendererInfo(self._renderer, ctypes.byref(info)),
                     "SDL_GetRendererInfo")
-        logger.info("video=%s renderer=%s accelerated=%s output=%dx%d rotation=%d",
+        self._max_texture_width = info.max_texture_width
+        self._max_texture_height = info.max_texture_height
+        logger.info("video=%s renderer=%s accelerated=%s output=%dx%d rotation=%d fit=%s auto_crop_limit_percent=%g max_texture=%dx%d",
                     self._decode(sdl.SDL_GetCurrentVideoDriver()),
                     self._decode(info.name),
                     bool(info.flags & sdl.SDL_RENDERER_ACCELERATED),
-                    output_width, output_height, self._rotation)
+                    output_width, output_height, self._rotation, self._fit,
+                    self._auto_crop_limit_percent, self._max_texture_width, self._max_texture_height)
         self._ready = True
 
     def present_image(self, path: Path) -> None:
@@ -128,6 +139,10 @@ class SDLRenderer:
             raise error_type(f"IMG_Load({path}): {message}")
 
         try:
+            scaled = self._scale_surface_if_needed(surface, path)
+            if scaled is not surface:
+                sdl.SDL_FreeSurface(surface)
+                surface = scaled
             sdl.SDL_ClearError()
             texture = self._require_pointer(
                 sdl.SDL_CreateTextureFromSurface(self._renderer, surface),
@@ -137,7 +152,7 @@ class SDLRenderer:
 
         # Only replace the current texture after the new image has been drawn.
         try:
-            self._draw(texture, path)
+            self._draw(texture, path, log_fit=True)
         except BaseException:
             sdl.SDL_DestroyTexture(texture)
             raise
@@ -146,6 +161,51 @@ class SDLRenderer:
         self._texture, self._current_path = texture, path
         if old_texture:
             sdl.SDL_DestroyTexture(old_texture)
+
+    def _scale_surface_if_needed(self, surface, path: Path):
+        """Return the original surface or a new bounded surface owned by the caller."""
+        sdl = self._sdl
+        width, height = surface.contents.w, surface.contents.h
+        if min(width, height) <= 0:
+            raise RendererError(f"Invalid surface dimensions ({path})")
+        new_width, new_height = bounded_texture_size(
+            width, height, self._max_texture_width, self._max_texture_height)
+        if (new_width, new_height) == (width, height):
+            return surface
+
+        # Convert indexed/color-key images to explicit alpha before scaling.
+        # Regular RGB/RGBA surfaces retain their native format.
+        source = surface
+        scaled = None
+        fmt = surface.contents.format.contents
+        try:
+            if fmt.palette or fmt.BitsPerPixel < 16 or sdl.SDL_HasColorKey(surface):
+                source = self._require_pointer(
+                    sdl.SDL_ConvertSurfaceFormat(surface, sdl.SDL_PIXELFORMAT_RGBA32, 0),
+                    "SDL_ConvertSurfaceFormat", path)
+                fmt = source.contents.format.contents
+            scaled = self._require_pointer(
+                sdl.SDL_CreateRGBSurfaceWithFormat(0, new_width, new_height,
+                                                   fmt.BitsPerPixel, fmt.format),
+                "SDL_CreateRGBSurfaceWithFormat", path)
+            # Copy alpha instead of blending the source into an empty surface.
+            self._check(sdl.SDL_SetSurfaceBlendMode(source, sdl.SDL_BLENDMODE_NONE),
+                        "SDL_SetSurfaceBlendMode", path)
+            self._check(sdl.SDL_BlitScaled(source, None, scaled, None),
+                        "SDL_BlitScaled", path)
+            if fmt.Amask:
+                self._check(sdl.SDL_SetSurfaceBlendMode(scaled, sdl.SDL_BLENDMODE_BLEND),
+                            "SDL_SetSurfaceBlendMode", path)
+        except BaseException:
+            if scaled:
+                sdl.SDL_FreeSurface(scaled)
+            raise
+        finally:
+            if source is not surface:
+                sdl.SDL_FreeSurface(source)
+        logger.info("Image resized for texture limit: %s | %dx%d -> %dx%d",
+                    path, width, height, new_width, new_height)
+        return scaled
 
     def present_black(self) -> None:
         self._require_ready()
@@ -233,9 +293,11 @@ class SDLRenderer:
                 raise RendererError(f"Portrait output {w}x{h}; use --rotation 0")
         return w, h
 
-    def _draw(self, texture, path: Optional[Path] = None) -> None:
+    def _draw(self, texture, path: Optional[Path] = None, *, log_fit: bool = False) -> None:
         sdl = self._sdl
         crop = destination = None
+        crop_percent = None
+        selected_fit = self._fit
         if texture:
             iw, ih = ctypes.c_int(), ctypes.c_int()
             self._check(sdl.SDL_QueryTexture(texture, None, None,
@@ -245,23 +307,38 @@ class SDLRenderer:
             if min(iw.value, ih.value) <= 0:
                 raise RendererError(f"Invalid texture dimensions ({path})")
             logical_width, logical_height = logical_size(ow, oh, self._rotation)
-            crop = sdl.SDL_Rect(*cover_rect(iw.value, ih.value, logical_width, logical_height))
-            if self._rotation:
-                destination = sdl.SDL_FRect(*destination_rect(ow, oh, self._rotation))
+            if selected_fit == "auto":
+                selected_fit, crop_percent = adaptive_fit(
+                    iw.value, ih.value, logical_width, logical_height,
+                    self._auto_crop_limit_percent)
+            if selected_fit == "contain":
+                crop = sdl.SDL_Rect(0, 0, iw.value, ih.value)
+                rect = contain_rect(iw.value, ih.value, ow, oh, self._rotation)
+                destination = (sdl.SDL_FRect(*rect) if self._rotation
+                               else sdl.SDL_Rect(int(rect.x), int(rect.y), rect.width, rect.height))
+            else:
+                crop = sdl.SDL_Rect(*cover_rect(iw.value, ih.value, logical_width, logical_height))
+                if self._rotation:
+                    destination = sdl.SDL_FRect(*destination_rect(ow, oh, self._rotation))
 
         self._check(sdl.SDL_SetRenderDrawColor(self._renderer, 0, 0, 0, 255),
                     "SDL_SetRenderDrawColor", path)
         self._check(sdl.SDL_RenderClear(self._renderer), "SDL_RenderClear", path)
         if texture:
-            if destination is None:
-                self._check(sdl.SDL_RenderCopy(self._renderer, texture, ctypes.byref(crop), None),
-                            "SDL_RenderCopy", path)
+            if not self._rotation:
+                self._check(sdl.SDL_RenderCopy(
+                    self._renderer, texture, ctypes.byref(crop),
+                    ctypes.byref(destination) if destination is not None else None),
+                    "SDL_RenderCopy", path)
             else:
                 self._check(sdl.SDL_RenderCopyExF(
                     self._renderer, texture, ctypes.byref(crop), ctypes.byref(destination),
                     self._rotation, None, sdl.SDL_FLIP_NONE), "SDL_RenderCopyExF", path)
         # SDL2 returns void: no direct status or physical display confirmation.
         sdl.SDL_RenderPresent(self._renderer)
+        if log_fit and crop_percent is not None:
+            logger.info("Auto fit: %s | cover_crop=%.1f%% | limit=%g%% | selected=%s",
+                        path, crop_percent, self._auto_crop_limit_percent, selected_fit)
 
     def _release_texture(self) -> None:
         if self._texture:

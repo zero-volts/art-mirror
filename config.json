@@ -1,5 +1,7 @@
 {
     "images_directory": "images",
     "interval_seconds": 30,
-    "order": "sequential"
+    "order": "sequential",
+    "fit": "cover",
+    "auto_crop_limit_percent": 40
 }

@@ -22,13 +22,16 @@ See the [specification](spec.md), [architecture](architecture.md) and [validatio
 | T03.6 | SDLRenderer adapter; textures, native errors, events and resource cleanup. | Complete | AC-G01–02, AC-G05–07 |
 | T03.7 | CLI, composition, logging, 0/90/270 orientation and dedicated execution. | Implemented; physical validation pending | AC-G01–02, AC-G07, NFR-05 |
 | T03.8 | Random/sequential order, configuration and presentation logging. | Complete; basic operation verified on Pi | AC-G05, AC-G08–09, AC-G11 |
-| T04 | V0.1 production validation. | Pending | AC-G01–11, NFR-01, NFR-05 |
+| T04 | V0.1 production validation. | In progress | AC-G01–14, NFR-01, NFR-05 |
+| T04.1 | Large image handling and renderer texture limits. | Implemented; reported oversized JPEG verified on Pi Wayland; broader physical tests pending | AC-G13, NFR-01, NFR-05 |
+| T04.2 | Configurable cover/contain fitting. | Implemented; native dummy and unit tests passed; contain confirmed on physical Pi Wayland; rotated KMSDRM pending | AC-G12 |
+| T04.3 | Adaptive image fitting with a configurable crop limit (40% by default). | Implemented; unit and native dummy tests passed; adaptive fitting confirmed on physical Pi Wayland; rotated KMSDRM pending | AC-G14 |
 
 **Pending validation (T03.7/T04):**
 
 - [ ] Integrated gallery execution, HDMI orientation and direct KMSDRM rotation.
 - [ ] Desktop recovery and termination via local Esc/remote interruption.
-- [ ] Visual verification of cover fit and ordering, including invalid images and empty collections.
+- [ ] Visual verification of cover/contain/auto fit and ordering, including invalid images and empty collections.
 - [ ] At least 50 accelerated image changes and a session of 30 minutes or longer at the normal interval.
 - [ ] Compare available RAM, RSS, peak memory, swap and CPU with/without the desktop under equivalent conditions.
 - [ ] High-resolution image tests and memory stability.

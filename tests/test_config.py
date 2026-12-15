@@ -49,6 +49,38 @@ class LoadConfigTests(unittest.TestCase):
                 with self.assertRaisesRegex(ConfigError, "order"):
                     load_config(self.path)
 
+    def test_fit_defaults_to_cover_and_accepts_all_modes(self):
+        self.write_config({})
+        self.assertEqual(load_config(self.path).fit, "cover")
+        for fit in ("cover", "contain", "auto"):
+            with self.subTest(fit=fit):
+                self.write_config({"fit": fit})
+                self.assertEqual(load_config(self.path).fit, fit)
+
+    def test_auto_crop_limit_defaults_to_forty_percent(self):
+        self.write_config({"fit": "auto"})
+        self.assertEqual(load_config(self.path).auto_crop_limit_percent, 40)
+
+    def test_auto_crop_limit_is_configurable_including_endpoints(self):
+        for value in (0, 25.5, 40, 100):
+            with self.subTest(value=value):
+                self.write_config({"fit": "auto", "auto_crop_limit_percent": value})
+                self.assertEqual(load_config(self.path).auto_crop_limit_percent, value)
+
+    def test_invalid_auto_crop_limits_are_rejected_even_in_manual_modes(self):
+        for value in (-1, 101, True, None, "40", [], {}, float("nan"), float("inf"), 10**400):
+            with self.subTest(value=value):
+                self.write_config({"fit": "cover", "auto_crop_limit_percent": value})
+                with self.assertRaises(ConfigError):
+                    load_config(self.path)
+
+    def test_invalid_fit_values(self):
+        for fit in ("", "stretch", "CONTAIN", None, True, [], {}):
+            with self.subTest(fit=fit):
+                self.write_config({"fit": fit})
+                with self.assertRaisesRegex(ConfigError, "fit"):
+                    load_config(self.path)
+
     def test_default_interval_with_custom_directory(self):
         self.write_config({"images_directory": "photos"})
         self.assertEqual(load_config(self.path).interval_seconds, 600)

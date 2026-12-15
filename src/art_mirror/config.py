@@ -5,9 +5,13 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from .geometry import (DEFAULT_AUTO_CROP_LIMIT_PERCENT, SUPPORTED_FITS,
+                       validate_auto_crop_limit_percent)
+
 
 DEFAULT_INTERVAL_SECONDS = 600.0
 DEFAULT_ORDER = "random"
+DEFAULT_FIT = "cover"
 
 
 @dataclass(frozen=True)
@@ -15,6 +19,8 @@ class Config:
     images_directory: Path
     interval_seconds: float = DEFAULT_INTERVAL_SECONDS
     order: str = DEFAULT_ORDER
+    fit: str = DEFAULT_FIT
+    auto_crop_limit_percent: float = DEFAULT_AUTO_CROP_LIMIT_PERCENT
 
 
 class ConfigError(ValueError):
@@ -59,4 +65,15 @@ def load_config(path: Path) -> Config:
     if order not in ("random", "sequential"):
         raise ConfigError(f"{path}: order must be 'random' or 'sequential'")
 
-    return Config(images_directory=images_directory, interval_seconds=interval, order=order)
+    fit = data.get("fit", DEFAULT_FIT)
+    if fit not in SUPPORTED_FITS:
+        raise ConfigError(f"{path}: fit must be 'cover', 'contain' or 'auto'")
+
+    try:
+        crop_limit = validate_auto_crop_limit_percent(
+            data.get("auto_crop_limit_percent", DEFAULT_AUTO_CROP_LIMIT_PERCENT))
+    except ValueError as error:
+        raise ConfigError(f"{path}: {error}") from error
+
+    return Config(images_directory=images_directory, interval_seconds=interval, order=order,
+                  fit=fit, auto_crop_limit_percent=crop_limit)

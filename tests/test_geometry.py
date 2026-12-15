@@ -1,7 +1,9 @@
 import math
 import unittest
 
-from art_mirror.geometry import cover_rect, destination_rect, logical_size
+from art_mirror.geometry import (adaptive_fit, bounded_texture_size, contain_rect,
+                                 cover_crop_percent, cover_rect, destination_rect,
+                                 fit_size, logical_size)
 
 
 class CoverRectTests(unittest.TestCase):
@@ -52,6 +54,80 @@ class CoverRectTests(unittest.TestCase):
                 with self.subTest(value=value, index=index):
                     with self.assertRaises(ValueError):
                         cover_rect(*dimensions)
+
+
+class AdaptiveFitTests(unittest.TestCase):
+    def test_crop_percent_independent_of_resolution(self):
+        self.assertEqual(cover_crop_percent(640, 640, 900, 1600), 43.75)
+        self.assertEqual(cover_crop_percent(4000, 4000, 900, 1600), 43.75)
+        self.assertEqual(cover_crop_percent(450, 800, 900, 1600), 0)
+
+    def test_default_selects_cover_or_contain(self):
+        self.assertEqual(adaptive_fit(900, 1600, 900, 1600), ("cover", 0))
+        self.assertEqual(adaptive_fit(640, 640, 900, 1600), ("contain", 43.75))
+        self.assertEqual(adaptive_fit(600, 800, 900, 1600), ("cover", 25))
+
+    def test_configured_limit_inclusive(self):
+        self.assertEqual(adaptive_fit(1500, 1600, 900, 1600, 40), ("cover", 40))
+        self.assertEqual(adaptive_fit(1501, 1600, 900, 1600, 40)[0], "contain")
+        self.assertEqual(adaptive_fit(1499, 1600, 900, 1600, 40)[0], "cover")
+        self.assertEqual(adaptive_fit(640, 640, 900, 1600, 44)[0], "cover")
+        self.assertEqual(adaptive_fit(640, 640, 900, 1600, 43.5)[0], "contain")
+
+    def test_zero_and_full_crop_limits(self):
+        self.assertEqual(adaptive_fit(900, 1600, 900, 1600, 0)[0], "cover")
+        self.assertEqual(adaptive_fit(899, 1600, 900, 1600, 0)[0], "contain")
+        self.assertEqual(adaptive_fit(1600, 900, 900, 1600, 100)[0], "cover")
+
+    def test_portrait_and_landscape_symmetry(self):
+        self.assertAlmostEqual(cover_crop_percent(1600, 900, 900, 1600),
+                               cover_crop_percent(900, 1600, 1600, 900))
+
+    def test_invalid_dimensions_and_limits(self):
+        for dims in ((0, 900, 900, 1600), (900, -1, 900, 1600), (True, 900, 900, 1600)):
+            with self.subTest(dims=dims), self.assertRaises(ValueError):
+                adaptive_fit(*dims)
+        for limit in (-1, 101, True, None, "40", float("nan"), float("inf"), 10**400):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                adaptive_fit(640, 640, 900, 1600, limit)
+
+
+class TextureSizeTests(unittest.TestCase):
+    def test_oversized_portrait_and_landscape(self):
+        self.assertEqual(bounded_texture_size(1920, 2644, 2048, 2048), (1487, 2048))
+        self.assertEqual(bounded_texture_size(6000, 4000, 2048, 2048), (2048, 1365))
+
+    def test_no_upscaling_or_change_at_limit(self):
+        self.assertEqual(bounded_texture_size(900, 1600, 2048, 2048), (900, 1600))
+        self.assertEqual(bounded_texture_size(2048, 2048, 2048, 2048), (2048, 2048))
+
+    def test_asymmetric_and_unspecified_limits(self):
+        self.assertEqual(bounded_texture_size(4000, 2000, 0, 1000), (2000, 1000))
+        self.assertEqual(bounded_texture_size(4000, 2000, 1000, 0), (1000, 500))
+        self.assertEqual(bounded_texture_size(4000, 2000, 0, 0), (4000, 2000))
+        self.assertEqual(bounded_texture_size(4000, 2000, 3000, 1000), (2000, 1000))
+
+    def test_never_produces_zero_and_rejects_invalid_limits(self):
+        self.assertEqual(bounded_texture_size(5000, 1, 2048, 2048), (2048, 1))
+        for limit in (-1, True, 0.5):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                bounded_texture_size(5000, 3000, limit, 2048)
+
+
+class ContainTests(unittest.TestCase):
+    def test_landscape_and_portrait_fit(self):
+        self.assertEqual(contain_rect(1600, 900, 900, 1600), (0, 547, 900, 506))
+        self.assertEqual(contain_rect(900, 1600, 1600, 900), (547, 0, 506, 900))
+        self.assertEqual(contain_rect(1920, 2644, 900, 1600), (0, 180.5, 900, 1239))
+
+    def test_same_ratio_and_upscaling(self):
+        self.assertEqual(contain_rect(90, 160, 900, 1600), (0, 0, 900, 1600))
+        self.assertEqual(fit_size(1, 1000, 1000, 1), (1, 1))
+
+    def test_rotation_is_centered_on_physical_output(self):
+        for angle in (90, 270):
+            self.assertEqual(contain_rect(1600, 900, 1600, 900, angle),
+                             (350, 197, 900, 506))
 
 
 class RotationTests(unittest.TestCase):

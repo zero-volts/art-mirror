@@ -18,12 +18,15 @@ Mirror mode, detection and dedicated startup are requirements for future release
 | Playback order | Configurable via `order`: `random` (default, reshuffled each cycle) or `sequential` (ascending case-insensitive filename order). Neither mode repeats a valid image until the entire collection has been traversed. |
 | Transition | Direct change between artworks, without animation. |
 | Presentation | Only the artwork: no title, artist, menus or visible controls during normal presentation. |
-| Fit | Cover: fill the entire display while preserving the image aspect ratio, cropping where necessary. |
+| Fit | Configurable via `fit`: `cover` (default, fills display with centered cropping), `contain` (preserves the complete image with centered black margins when necessary), or `auto` (selects cover or contain based on estimated crop). All preserve aspect ratio. |
 
 ### Playback Rules
 
 - Support JPEG (.jpg, .jpeg) and PNG images; each valid file in the local collection is a playback item.
-- Apply centered cover cropping; preserve the aspect ratio and do not add black bars.
+- Apply centered cover cropping by default; preserve the aspect ratio and do not add black bars in cover mode. In contain mode, scale and center the complete image within the display, with black margins as needed.
+- `fit` is optional and defaults to `cover` for backward compatibility. Accept exactly `cover`, `contain` and `auto`; reject other values before initializing SDL.
+- `auto_crop_limit_percent` defaults to 40 and accepts a finite number from 0 through 100, inclusive; reject non-numeric values, booleans, and out-of-range values before initializing SDL, even in manual modes. In auto mode, estimate the percentage of source texture area that cover would remove using the texture and logical output aspect ratios, before integer pixel rounding. Select cover if that percentage is at or below the limit, otherwise contain. Re-evaluate when the output changes, without reloading images; log the estimated crop, limit and selected fit once per new presentation.
+- Valid images exceeding the maximum reported texture dimensions must be proportionally downscaled in memory before texture creation. Do not resize compatible images in this step, upscale to the texture limit, modify the original files or assume a fixed limit across hardware. Log the original and resulting dimensions.
 - Discover images at startup. Restart to pick up directory or configuration changes; no hot reloading in the first release.
 - Use a positive interval in seconds; reject invalid configuration with clear diagnostics. Allow values below 600 seconds for testing.
 - `order` is optional and defaults to `random` for backward compatibility. Accept exactly the strings `random` and `sequential`; any other value is a configuration error. In sequential mode, break case-insensitive filename ties using lexicographic path order; sorting is alphabetical, not natural numeric order.
@@ -49,6 +52,9 @@ The effective resolution and HDMI orientation are verified on the device; no fix
 | AC-G05 | An unreadable file exists among valid images. | Skip it and log the file path, failed operation, available cause and continuation with another image. Emit one warning per discarded file in the session; the gallery keeps showing valid images. |
 | AC-G06 | No valid images are available. | Display black and a terminal or log diagnostic; no crash or hang. |
 | AC-G07 | Exit the application during development. | Esc terminates the application and releases graphics resources. |
+| AC-G12 | Select contain with an image whose aspect ratio differs from the portrait display, including rotated output. | The entire image remains visible and centered, without distortion; black margins fill unused space. Omitting fit preserves cover behavior; invalid fit values fail before SDL initialization. |
+| AC-G13 | Present a valid JPEG/PNG exceeding the renderer's reported texture dimensions. | Downscale proportionally before creating the texture, log both sizes, preserve the original file and continue playback; images within limits are not resized by this step. Genuine backend/resource failures remain distinct from invalid files. |
+| AC-G14 | Select auto fitting and present images whose aspect ratios yield crop percentages below, at and above the limit, including logical portrait rotation. | Select cover at or below the configured limit (default 40%) and contain above it. The decision depends on aspect ratio rather than image resolution; log each new presentation decision. Re-evaluate on output changes without reloading or changing playback order. Invalid limits fail before SDL initialization. |
 
 Results and limitations are documented in [validation.md](validation.md).
 
@@ -70,13 +76,13 @@ FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-0
 
 | ID | Requirement | Proposed Acceptance Criterion |
 |---|---|---|
-| FR-01 | Local JPEG/PNG image gallery. | Display only the artwork in fullscreen portrait mode, without text or visible UI during normal presentation. Use cover fit without distortion. See AC-G01, AC-G02 and AC-G04. |
+| FR-01 | Local JPEG/PNG image gallery. | Display only the artwork in fullscreen portrait mode, without text or visible UI during normal presentation. Use configurable cover, contain or auto fit without distortion. See AC-G01, AC-G02, AC-G04, AC-G12 and AC-G14. |
 | FR-02 | Automatic playback with configurable random (default) or sequential order, without repeats within a cycle; configurable interval defaulting to 600 s and direct transitions. | Show each artwork once per cycle, start a new cycle at the end and allow playback order and duration to be configured. See AC-G03, AC-G08, AC-G09, AC-G10 and AC-G11. |
 | FR-03 | Live webcam view. | Motion is visible on screen, and raising the right hand appears on the right side of the screen, as in a mirror. |
 | FR-04 | Proximity detection. | A person facing the camera and approaching the calibrated threshold activates mirror mode; a clearly distant person does not. |
 | FR-05 | Return to gallery. | Return to the gallery when the proximity condition is absent for a configurable interval (suggested: 4 s). |
 | FR-06 | Stable mode switching. | Movement around the threshold does not cause rapid switching; use different entry/exit thresholds and temporal confirmation. |
-| FR-07 | Basic failure handling. | In the first release, invalid files do not stop the gallery; log the path and available cause. See AC-G05 and AC-G06. In the camera release, the gallery continues if the camera is unavailable. |
+| FR-07 | Basic failure handling. | In the first release, invalid files do not stop the gallery; log the path and available cause. See AC-G05, AC-G06 and AC-G13. In the camera release, the gallery continues if the camera is unavailable. |
 | FR-08 | Exit during development. | Pressing Esc closes the application and releases the display and, in later releases, the camera if active. See AC-G07. |
 | FR-09 | Dedicated device startup (later phase). | Once configured and rebooted, the device starts the application without intervention or a conventional desktop; a recovery procedure is available. |
 
@@ -121,3 +127,5 @@ Requirement changes are recorded in the revision history and reflected in relate
 | 2 | Zero 2 W minimum design profile and portability/performance requirements. |
 | 3 | Console diagnostics for loading, error cause and file path; no persistent logs. |
 | 4 | Configurable random/sequential order, AC-G11 and logging of each confirmed presentation. |
+| 5 | Configurable cover/contain fit (AC-G12) and hardware-aware proportional texture-limit downscaling (AC-G13). |
+| 6 | Adaptive image fitting (AC-G14): optional auto mode and configurable estimated cover crop limit, default 40%. |

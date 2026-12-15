@@ -45,7 +45,7 @@ class MainTests(unittest.TestCase):
 
     def test_composes_real_config_and_catalog_with_application(self):
         self.assertEqual(cli.main(self.args("--windowed")), 0)
-        self.renderer.assert_called_once_with(fullscreen=False, rotation=0)
+        self.renderer.assert_called_once_with(fullscreen=False, rotation=0, fit="cover", auto_crop_limit_percent=40.0)
         self.gallery.assert_called_once_with([self.image], order="random")
         gallery, renderer, seconds = self.application.call_args.args
         self.assertIsInstance(gallery, Gallery)
@@ -67,6 +67,35 @@ class MainTests(unittest.TestCase):
         self.assertEqual(gallery.next_candidate(), another)
         self.assertIn("order=sequential", logs.output[0])
 
+    def test_contain_is_passed_to_renderer(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["fit"] = "contain"
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(cli.main(self.args()), 0)
+        self.renderer.assert_called_once_with(fullscreen=True, rotation=0, fit="contain", auto_crop_limit_percent=40.0)
+
+    def test_auto_fit_and_configured_limit_are_passed_to_renderer(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data.update(fit="auto", auto_crop_limit_percent=36.5)
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertLogs(cli.__name__, level="INFO") as logs:
+            self.assertEqual(cli.main(self.args()), 0)
+        self.renderer.assert_called_once_with(fullscreen=True, rotation=0, fit="auto",
+                                             auto_crop_limit_percent=36.5)
+        self.assertIn("auto_crop_limit_percent=36.5", logs.output[0])
+
+    def test_invalid_auto_crop_limit_returns_before_renderer(self):
+        self.config.write_text('{"fit": "auto", "auto_crop_limit_percent": 101}', encoding="utf-8")
+        with self.assertLogs(cli.__name__, level="ERROR"):
+            self.assertEqual(cli.main(self.args()), 1)
+        self.renderer.assert_not_called()
+
+    def test_invalid_fit_returns_before_renderer(self):
+        self.config.write_text('{"fit": "stretch"}', encoding="utf-8")
+        with self.assertLogs(cli.__name__, level="ERROR"):
+            self.assertEqual(cli.main(self.args()), 1)
+        self.renderer.assert_not_called()
+
     def test_invalid_order_returns_before_renderer(self):
         self.config.write_text('{"order": "unknown"}', encoding="utf-8")
         with self.assertLogs(cli.__name__, level="ERROR"):
@@ -81,11 +110,11 @@ class MainTests(unittest.TestCase):
 
     def test_fullscreen_and_explicit_rotation(self):
         self.assertEqual(cli.main(self.args("--rotation", "270")), 0)
-        self.renderer.assert_called_once_with(fullscreen=True, rotation=270)
+        self.renderer.assert_called_once_with(fullscreen=True, rotation=270, fit="cover", auto_crop_limit_percent=40.0)
 
     def test_default_fullscreen_zero_rotation(self):
         self.assertEqual(cli.main(self.args()), 0)
-        self.renderer.assert_called_once_with(fullscreen=True, rotation=0)
+        self.renderer.assert_called_once_with(fullscreen=True, rotation=0, fit="cover", auto_crop_limit_percent=40.0)
 
     def test_logging_is_configured_once_for_console(self):
         self.assertEqual(cli.main(self.args()), 0)

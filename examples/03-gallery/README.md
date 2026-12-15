@@ -13,6 +13,10 @@ PYTHONPATH=src .venv/bin/python -m art_mirror --windowed --config examples/03-ga
 
 To use the main configuration, omit `--config`. Press Esc or Ctrl+C to exit the application.
 
+## Configurable Fit
+
+The gallery configuration accepts `"fit": "cover"` (default), `"fit": "contain"` or `"fit": "auto"`. Cover fills the display and crops excess content; contain scales the full image to fit, with centered black margins. Auto uses `"auto_crop_limit_percent": 40` by default to select cover if the estimated cropped area is at most 40%, otherwise contain. The limit is configurable from 0 through 100; the choice is logged per new image. Change the JSON configuration and restart the application. Oversized textures are downscaled independently of fit, with the original files retained. Use contain for posters or images with text near the edges.
+
 ## Transfer to Raspberry Pi over SSH
 
 From the project root on the development machine:
@@ -108,3 +112,7 @@ SDL_VIDEODRIVER=dummy PYTHONPATH=src .venv/bin/python examples/03-gallery/verify
 The native test uses real SDL and temporary files, verifying valid images, exclusion of an invalid file, exit through Esc and geometry for 90° and 270° rotations using pixel samples. Sampling does not certify physical HDMI output or KMSDRM operation, and may depend on the backend and SDL version.
 
 See [validation](../../docs/validation.md) for results and limitations.
+
+The native dummy check also emulates a 2048×2048 texture limit while loading synthetic 1920×2644 JPEG and PNG files, including indexed transparency. It verifies the resulting texture dimensions, contain margins, transparency and unchanged input files.
+
+The native dummy check also verifies auto fit at a 40% limit with generated PNGs at 25%, 43.75% and exactly 40% estimated crop, checking rendered pixels for the expected margins.

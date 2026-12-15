@@ -1,9 +1,11 @@
-"""Pure cover and output rotation geometry."""
+"""Pure image fitting, texture bounds and output rotation geometry."""
 
 from typing import NamedTuple
 
 
 SUPPORTED_ROTATIONS = (0, 90, 270)
+SUPPORTED_FITS = ("cover", "contain", "auto")
+DEFAULT_AUTO_CROP_LIMIT_PERCENT = 40.0
 
 
 class SourceRect(NamedTuple):
@@ -40,6 +42,51 @@ def cover_rect(
     return SourceRect(0, (height - crop_height) // 2, width, crop_height)
 
 
+def validate_auto_crop_limit_percent(value: float) -> float:
+    """Validate a percentage, including both endpoints."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100:
+        raise ValueError("auto_crop_limit_percent must be a finite number between 0 and 100")
+    return float(value)
+
+
+def cover_crop_percent(width: int, height: int, target_width: int, target_height: int) -> float:
+    """Estimate the percentage of source area cropped by cover before pixel rounding."""
+    _validate_dimensions(width, height, target_width, target_height)
+    a = width * target_height
+    b = height * target_width
+    return 100 * abs(a - b) / max(a, b)
+
+
+def adaptive_fit(
+    width: int, height: int, target_width: int, target_height: int,
+    crop_limit_percent: float = DEFAULT_AUTO_CROP_LIMIT_PERCENT,
+) -> tuple[str, float]:
+    """Choose cover within the allowed crop percentage; otherwise choose contain."""
+    limit = validate_auto_crop_limit_percent(crop_limit_percent)
+    crop_percent = cover_crop_percent(width, height, target_width, target_height)
+    return ("cover" if crop_percent <= limit else "contain"), crop_percent
+
+
+def fit_size(width: int, height: int, max_width: int, max_height: int) -> tuple[int, int]:
+    """Fit a complete image inside positive bounds, preserving aspect ratio."""
+    _validate_dimensions(width, height, max_width, max_height)
+    if width * max_height > height * max_width:
+        return max_width, max(1, height * max_width // width)
+    return max(1, width * max_height // height), max_height
+
+
+def bounded_texture_size(width: int, height: int, max_width: int, max_height: int) -> tuple[int, int]:
+    """Downscale only as needed; zero limits mean no reported bound."""
+    _validate_dimensions(width, height)
+    for limit in (max_width, max_height):
+        if type(limit) is not int or limit < 0:
+            raise ValueError("Texture limits must be non-negative integers")
+    if (not max_width or width <= max_width) and (not max_height or height <= max_height):
+        return width, height
+    return fit_size(width, height, min(width, max_width or width),
+                    min(height, max_height or height))
+
+
 def logical_size(
     output_width: int, output_height: int, rotation: int = 0
 ) -> tuple[int, int]:
@@ -71,4 +118,17 @@ def destination_rect(
         (output_height - height) / 2,
         width,
         height,
+    )
+
+def contain_rect(
+    width: int, height: int, output_width: int, output_height: int, rotation: int = 0
+) -> DestinationRect:
+    """Center the complete image inside the logical output before rotation."""
+    logical_width, logical_height = logical_size(output_width, output_height, rotation)
+    fitted_width, fitted_height = fit_size(width, height, logical_width, logical_height)
+    return DestinationRect(
+        (output_width - fitted_width) / 2,
+        (output_height - fitted_height) / 2,
+        fitted_width,
+        fitted_height,
     )

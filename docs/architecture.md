@@ -28,7 +28,7 @@ flowchart TD
   APP --> CLOCK["Injectable monotonic clock"]
   SDL["SDLRenderer"] -. implements .-> PORT
   FAKE["FakeRenderer (tests only)"] -. implements .-> PORT
-  SDL --> GEO["Geometry: cover and rotation"]
+  SDL --> GEO["Geometry: image fitting, texture bounds and rotation"]
   SDL --> LIB["SDL2 + SDL2_image"]
   LIB --> HDMI["Graphics output"]
   MAIN --> SDL
@@ -75,7 +75,7 @@ art-mirror/
 | config.py | Immutable Config; JSON loading and validation, relative path resolution. Report clear errors before opening SDL if configuration is invalid. |
 | catalog.py | discover_images(directory): sorted absolute paths of top-level regular JPEG/PNG files, without decoding. Case-insensitive extensions; no recursion or symlink following. |
 | gallery.py | Gallery class with configurable random/sequential selection and non-repeating cycles, session-wide invalid image exclusion and explicit confirmation of the last presented image. Depends on injectable random.Random; no SDL or clock. |
-| geometry.py | Centered cover cropping, rectangles and logical/physical rotation through pure functions. |
+| geometry.py | Centered cover/contain fitting, adaptive fit selection, bounded texture dimensions and logical/physical rotation through pure functions. |
 | renderer.py | Renderer port, event type and domain-specific errors, without importing SDL. |
 | renderers/sdl_renderer.py | Only concrete adapter; initialization, textures, images/black screen, event-driven redraw, exit and cleanup. Does not select images or intervals. |
 | app.py | Coordinate the gallery and port, timing, errors, logging, events and cleanup. Injectable monotonic clock. |
@@ -122,11 +122,11 @@ class Renderer(Protocol):
 
 ### Implemented SDLRenderer Adapter (T03.6)
 
-- Constructor `SDLRenderer(fullscreen=True, rotation=0)`; resizable 450×800 development window, fullscreen desktop on the device. Reuse driver selection verified in T02: SDL_CreateRenderer(window, -1, 0). SDL may select software rendering if acceleration is unavailable; log the actual backend/flag at INFO rather than assuming GPU acceleration. Select through SDL_VIDEODRIVER in the environment.
+- Constructor `SDLRenderer(fullscreen=True, rotation=0, fit="cover", auto_crop_limit_percent=40)`; resizable 450×800 development window, fullscreen desktop on the device. Reuse driver selection verified in T02: SDL_CreateRenderer(window, -1, 0). SDL may select software rendering if acceleration is unavailable; log the actual backend/flag at INFO rather than assuming GPU acceleration. Select through SDL_VIDEODRIVER in the environment.
 - Defer SDL imports until initialize; modules and tests can be imported using system Python. Use SDL_InitSubSystem(SDL_INIT_VIDEO) and IMG_Init with JPG/PNG (check both flags and clean up even if only one is initialized); a single SDL_image session within this process.
-- Use IMG_Load to decode to a CPU surface, then SDL_CreateTextureFromSurface, immediately releasing the surface even if texture creation fails. The renderer retains only the current texture and a new one during an image change. Destroy the previous texture only after drawing the new one; if drawing fails, destroy the new texture and propagate RendererError. Do not preload the collection.
+- Use IMG_Load to decode to a CPU surface. Before SDL_CreateTextureFromSurface, compare both dimensions against SDL_RendererInfo.max_texture_width/max_texture_height (zero means no reported bound). Downscale only when needed, using bounded_texture_size and SDL_BlitScaled; keep original files unchanged and log original/result dimensions. Indexed or color-key surfaces are converted to RGBA32 as necessary; copy alpha without blending into the new surface. Release temporary/decoded surfaces on success or failure. The renderer retains only the current texture and a new one during an image change. Destroy the previous texture only after drawing the new one; if drawing fails, destroy the new texture and propagate RendererError. Do not preload the collection.
 - Any error during texture creation, geometry queries or drawing is propagated as RendererError. When IMG_Load fails, capture SDL_GetError immediately (IMG_GetError is an alias); recognize explicit format/corruption diagnostics and confirm file access errors. An unknown or generic message or a resource failure is a RendererError: stop execution rather than discard a potentially valid image. SDL_image does not provide a structured classification code; the diagnostic list must be verified across versions/platforms, especially with different PNG/JPEG decoders. Not all corruption is guaranteed to produce an unambiguous diagnosis.
-- `_draw` queries effective texture and output dimensions; it uses cover_rect with logical_size and SDL_RenderCopy to the full destination for 0°. For 90/270, use destination_rect and SDL_RenderCopyExF with SDL_FRect, default center and no flip; do not rotate or scale in an additional buffer. T03.7 validates orientation at initialization and recalculates it when drawing textures to avoid reapplying rotation if the output changes to portrait. Allow 90/270 only in landscape fullscreen; reject square output, landscape fullscreen without rotation and rotation requested for already-portrait output. The development window resizes freely without rotation. Clear to black before drawing, also useful for transparent PNGs. SDL_RenderPresent returns void in SDL2, so only preceding operations and return without a detected error can be verified.
+- `_draw` queries effective texture and output dimensions; for cover, use cover_rect with logical_size and SDL_RenderCopy to the full destination for 0°. For contain, use the entire source texture and contain_rect for a centered destination, leaving black margins as needed. In auto mode, use adaptive_fit with the current texture dimensions, the logical output dimensions and the configured crop limit to select one of those two paths. Recompute on redraw/resize without reading the file again or changing Gallery; log the estimated crop, limit and selected fit only after successful initial presentation, not on redraw. The estimate uses the actual texture ratio after optional texture-limit downscaling, before integer crop rounding. It does not analyze image content. For 90/270, use SDL_RenderCopyExF with SDL_FRect, default center and no flip; rotate the destination without an additional rotation buffer. Texture-bound downscaling is separate from presentation fit. T03.7 validates orientation at initialization and recalculates it when drawing textures to avoid reapplying rotation if the output changes to portrait. Allow 90/270 only in landscape fullscreen; reject square output, landscape fullscreen without rotation and rotation requested for already-portrait output. The development window resizes freely without rotation. Clear to black before drawing, also useful for transparent PNGs. SDL_RenderPresent returns void in SDL2, so only preceding operations and return without a detected error can be verified.
 - `wait_event` clears the SDL error before SDL_WaitEventTimeout to distinguish a normal timeout (0 with no message) from failure (0 with diagnostics). Esc, SDL_QUIT and window closure return QUIT; exposure, resizing/restoration and render target resets redraw only the existing texture (or black). A device reset is reported as RendererError, with no attempt to rebuild textures in V0.1. All these operations run on the main thread.
 - Idempotent shutdown releases the texture, renderer, window, codecs and owned video subsystem; restores the previous cursor state in fullscreen, even if it was already hidden. Failure to restore it does not prevent remaining cleanup and is propagated. If initial INIT fails, do not use video or create a window.
 - Unit tests mock SDL; native tests use dummy, Cocoa/Metal and Raspberry Pi 3B+. See [validation](validation.md) for results and limitations. Integrated dedicated mode and Zero 2 W remain pending.
@@ -137,13 +137,16 @@ class Renderer(Protocol):
 {
   "images_directory": "images",
   "interval_seconds": 600,
-  "order": "random"
+  "order": "random",
+  "fit": "cover",
+  "auto_crop_limit_percent": 40
 }
 ```
 
 - `Config` is an immutable dataclass, and `load_config(path)` is a function; there is no manager class or dependency on Catalog. `ConfigError` communicates invalid files/values. Additional fields are unused in V0.1; the directory's existence is not checked until Catalog runs.
 - Resolve relative paths against the directory containing config.json, not the working directory. Allow absolute paths. If no interval is provided, use 600. If images_directory is omitted, use images next to the file; reject an empty string or a value of the wrong type. An explicitly specified missing or malformed configuration file must fail with diagnostics.
 - order is an optional string, exactly random or sequential; default to random for backward compatibility. Unknown values raise ConfigError; the composition root passes the validated value to Gallery without making Gallery depend on Config.
+- fit is an optional string, exactly cover, contain or auto; default to cover for backward compatibility. auto_crop_limit_percent is optional and defaults to 40; accept finite numeric values in the inclusive range 0–100, excluding booleans. Invalid values raise ConfigError before renderer initialization regardless of fit; the composition root passes both validated values to SDLRenderer. Catalog, Gallery, Application and the Renderer port do not need to know the selected fit.
 - The interval is a positive, finite JSON number in seconds (accept 2.5; reject bool, strings, zero, negatives, NaN and infinity). No additional functionality or hot reloading.
 - An empty directory or one without supported formats causes a black screen and diagnostic. If it is missing or inaccessible, treat the catalog as unavailable and report it. Do not confuse configuration errors with individual invalid files.
 - Implemented execution options, separate from product preferences: `--config PATH` (default: config.json in the working directory), `--windowed` for development at 450×800, `--rotation {0,90,270}` to specify required physical rotation. Fullscreen by default. Apply zero rotation for effective portrait output; if the backend reports landscape, require explicit rotation for portrait mode rather than assuming mounting direction or applying double rotation. Reject incompatible combinations with diagnostics instead of ignoring rotation requests. Do not force a 1080p HDMI mode.
@@ -193,11 +196,16 @@ Internally, an ordered dictionary stores unique available paths (direct removal 
 
 ### Implemented Geometry: Cover and Physical Orientation
 
-`geometry.py` contains three pure functions independent of SDL, renderer, configuration and files. They use two small NamedTuple types so x, y, width and height are accessible by name and can be compared as tuples in tests.
+`geometry.py` contains pure functions independent of SDL, renderer, configuration and files. They use two small NamedTuple types so x, y, width and height are accessible by name and can be compared as tuples in tests.
 
 | Function | Result |
 |---|---|
 | cover_rect(width, height, target_width, target_height) | SourceRect in integer pixels; centered source crop with an aspect ratio approximating the destination, maximizing area without intermediate surfaces. |
+| cover_crop_percent(width, height, target_width, target_height) | Estimated source area percentage lost with cover: 100 × abs(a − b) / max(a, b), where a = width × target_height and b = height × target_width. |
+| adaptive_fit(width, height, target_width, target_height, crop_limit_percent=40) | Return cover if the estimated crop is within the inclusive limit, otherwise contain; also return the percentage for diagnostics. |
+| fit_size(width, height, max_width, max_height) | Proportionally fit the complete image within positive bounds, including upscaling for presentation. |
+| bounded_texture_size(width, height, max_width, max_height) | Downscale only when necessary to stay within reported texture limits (zero means unspecified). |
+| contain_rect(width, height, output_width, output_height, rotation=0) | Center the complete image inside the logical output, accounting for rotation. |
 | logical_size(output_width, output_height, rotation=0) | Content dimensions before rotation. 0 preserves W×H; 90/270 swap H×W. |
 | destination_rect(output_width, output_height, rotation=0) | DestinationRect centered in the physical area before rotation, using floating-point x/y offsets (allows half-pixel offsets when width and height have different parity). |
 
@@ -208,7 +216,7 @@ Internally, an ordered dictionary stores unique available paths (direct removal 
 
 ### Resources
 
-- Retain only the current texture plus the new one during a change; free decoding surfaces immediately after texture creation and release the previous texture after success. Never preload the collection. An original 6000×4000 photo at 4 bytes per pixel may occupy ~91.6 MiB before accounting for copies and backend-specific overhead; measure large-image cases before setting limits or normalization.
+- Retain only the current texture plus the new one during a change; free decoding/scaling surfaces as soon as no longer needed and release the previous texture after success. Large images still decode to a full CPU surface, and conversion/scaling can require temporary additional memory; texture-limit downscaling therefore does not bound total decode memory. Never preload the collection. An original 6000×4000 photo at 4 bytes per pixel may occupy ~91.6 MiB before accounting for copies and backend-specific overhead; measure large-image cases before setting limits or normalization.
 - Minimum hardware target: Zero 2 W (512 MB), pending physical validation. KMSDRM has been tested on Pi 3B+ with the desktop stopped; OS Lite, system memory, final permissions and extended stability remain pending. Validate NFR-01/NFR-05 with evidence in T04/T13 rather than extrapolating RSS.
 
 ### Testing and Traceability
@@ -220,6 +228,9 @@ Internally, an ordered dictionary stores unique available paths (direct removal 
 | AC-G04, AC-G08, AC-G09, AC-G11 | Single image with no reloads, complete cycles and repeat-free cycle boundaries, injected RNG. |
 | AC-G05, AC-G06 | Simulated and real invalid files; assertLogs checks path, operation, cause and one warning per exclusion; empty catalog, distinct renderer failure and ability to exit. |
 | AC-G07 | Simulated QUIT, physical Esc during development and cleanup on success/error/KeyboardInterrupt. |
+| AC-G12 | Config validation, complete-source contain geometry and centering at 0/90/270; native dummy pixel checks for black margins; visual Pi validation. |
+| AC-G13 | Texture size calculations, simulated SDL bounds, failure cleanup, native oversized JPEG/PNG and indexed transparency checks, and physical Pi presentation without altering source files. |
+| AC-G14 | Auto fit crop estimate independent of resolution, boundary/invalid configuration tests, log once per presentation, selection after resize and logical rotation, native dummy pixel readback and pending physical verification. |
 | NFR-01, NFR-05 | Stable/peak RSS, available RAM, swap and CPU during idle/change; tests with at least 50 changes and 30 minutes at the real interval (extend duration if needed to detect leaks). Record compatibility per device. |
 
 Run unit tests without a graphical environment using `PYTHONPATH=src python3 -m unittest discover -s tests -v`. Keep subsequent graphics tests separate from unit tests. T02 provides technical feasibility evidence, not a substitute for product testing.
@@ -313,3 +324,5 @@ Switching logic will not depend directly on OpenCV. It should accept signals and
 - Raspberry Pi forum, SDL2 application rotation under KMSDRM (Pi 5, different context, not a test of this project): https://forums.raspberrypi.com/viewtopic.php?t=360561
 - SDL2 pixel readback (example diagnostics only, slow and not used in production): https://wiki.libsdl.org/SDL2/SDL_RenderReadPixels
 - T03.7 execution and verification guide: [gallery example](../examples/03-gallery/README.md).
+
+- SDL2 texture capabilities and scaling (T04.1): https://wiki.libsdl.org/SDL2/SDL_RendererInfo, https://wiki.libsdl.org/SDL2/SDL_BlitScaled, https://wiki.libsdl.org/SDL2/SDL_SetSurfaceBlendMode

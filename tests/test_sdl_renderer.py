@@ -2,6 +2,7 @@
 
 import ctypes
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -19,7 +20,8 @@ class FRect(ctypes.Structure):
 
 
 class RendererInfo(ctypes.Structure):
-    _fields_ = [("name", ctypes.c_char_p), ("flags", ctypes.c_uint)]
+    _fields_ = [("name", ctypes.c_char_p), ("flags", ctypes.c_uint),
+                ("max_texture_width", ctypes.c_int), ("max_texture_height", ctypes.c_int)]
 
 
 class KeySym(ctypes.Structure):
@@ -46,6 +48,7 @@ class SDLRendererTests(unittest.TestCase):
             "SDL_WINDOW_RESIZABLE": 32, "SDL_WINDOWPOS_CENTERED": 0,
             "SDL_RENDERER_ACCELERATED": 2, "SDL_FLIP_NONE": 0, "SDL_QUERY": -1,
             "SDL_ENABLE": 1, "SDL_DISABLE": 0, "SDL_QUIT": 256,
+            "SDL_BLENDMODE_NONE": 0, "SDL_BLENDMODE_BLEND": 1, "SDL_PIXELFORMAT_RGBA32": 32,
             "SDL_KEYDOWN": 768, "SDLK_ESCAPE": 27, "SDL_WINDOWEVENT": 512,
             "SDL_WINDOWEVENT_EXPOSED": 3, "SDL_WINDOWEVENT_SIZE_CHANGED": 6,
             "SDL_WINDOWEVENT_RESTORED": 9, "SDL_WINDOWEVENT_CLOSE": 14,
@@ -61,7 +64,11 @@ class SDLRendererTests(unittest.TestCase):
         self.img.IMG_INIT_JPG = 1
         self.img.IMG_INIT_PNG = 2
         self.img.IMG_Init.return_value = 3
-        self.img.IMG_Load.return_value = "surface"
+        self.surface = self.make_surface(1600, 900)
+        self.img.IMG_Load.return_value = self.surface
+        self.sdl.SDL_HasColorKey.return_value = False
+        self.sdl.SDL_SetSurfaceBlendMode.return_value = 0
+        self.sdl.SDL_BlitScaled.return_value = 0
         self.sdl.SDL_CreateWindow.return_value = "window"
         self.sdl.SDL_CreateRenderer.return_value = "renderer"
         self.sdl.SDL_CreateTextureFromSurface.return_value = "texture"
@@ -69,6 +76,7 @@ class SDLRendererTests(unittest.TestCase):
 
         def renderer_info(_, info):
             info._obj.name, info._obj.flags = b"mock-renderer", 2
+            info._obj.max_texture_width = info._obj.max_texture_height = 2048
             return 0
 
         def output_size(_, width, height):
@@ -93,6 +101,12 @@ class SDLRendererTests(unittest.TestCase):
         self.renderer = SDLRenderer(fullscreen=False)
         self.addCleanup(lambda: self.renderer.shutdown())
         self.path = Path("/images/art.jpg")
+
+    @staticmethod
+    def make_surface(width, height, *, bits=24, alpha=0, palette=None):
+        fmt = SimpleNamespace(BitsPerPixel=bits, format=bits, Amask=alpha, palette=palette)
+        return SimpleNamespace(contents=SimpleNamespace(w=width, h=height,
+                                                       format=SimpleNamespace(contents=fmt)))
 
     def initialize(self):
         self.renderer.initialize()
@@ -256,14 +270,175 @@ class SDLRendererTests(unittest.TestCase):
         self.initialize()
         self.renderer.present_image(self.path)
         self.img.IMG_Load.assert_called_once_with(b"/images/art.jpg")
-        self.sdl.SDL_CreateTextureFromSurface.assert_called_once_with("renderer", "surface")
-        self.sdl.SDL_FreeSurface.assert_called_once_with("surface")
+        self.sdl.SDL_CreateTextureFromSurface.assert_called_once_with("renderer", self.surface)
+        self.sdl.SDL_FreeSurface.assert_called_once_with(self.surface)
         crop = self.sdl.SDL_RenderCopy.call_args.args[2]._obj
         self.assertEqual((crop.x, crop.y, crop.w, crop.h), (547, 0, 506, 900))
         self.assertIsNone(self.sdl.SDL_RenderCopy.call_args.args[3])
         self.sdl.SDL_RenderPresent.assert_called_once_with("renderer")
         calls = [call[0] for call in self.sdl.mock_calls]
         self.assertLess(calls.index("SDL_FreeSurface"), calls.index("SDL_RenderCopy"))
+
+    def test_large_surface_is_scaled_before_texture_creation(self):
+        self.initialize()
+        original = self.make_surface(1920, 2644)
+        scaled = self.make_surface(1487, 2048)
+        self.img.IMG_Load.return_value = original
+        self.sdl.SDL_CreateRGBSurfaceWithFormat.return_value = scaled
+        with self.assertLogs("art_mirror.renderers.sdl_renderer", level="INFO") as logs:
+            self.renderer.present_image(self.path)
+        self.sdl.SDL_CreateRGBSurfaceWithFormat.assert_called_once_with(0, 1487, 2048, 24, 24)
+        self.sdl.SDL_BlitScaled.assert_called_once_with(original, None, scaled, None)
+        self.sdl.SDL_CreateTextureFromSurface.assert_called_once_with("renderer", scaled)
+        self.assertEqual([c.args[0] for c in self.sdl.SDL_FreeSurface.call_args_list], [original, scaled])
+        self.assertIn("1920x2644 -> 1487x2048", logs.output[0])
+        self.sdl.SDL_ConvertSurfaceFormat.assert_not_called()
+
+    def test_compatible_surface_is_not_scaled(self):
+        self.initialize()
+        self.renderer.present_image(self.path)
+        self.sdl.SDL_CreateRGBSurfaceWithFormat.assert_not_called()
+        self.sdl.SDL_BlitScaled.assert_not_called()
+
+    def test_indexed_surface_is_converted_before_scaling(self):
+        self.initialize()
+        original = self.make_surface(3000, 2000, bits=8, palette=object())
+        converted = self.make_surface(3000, 2000, bits=32, alpha=255)
+        scaled = self.make_surface(2048, 1365, bits=32, alpha=255)
+        self.img.IMG_Load.return_value = original
+        self.sdl.SDL_ConvertSurfaceFormat.return_value = converted
+        self.sdl.SDL_CreateRGBSurfaceWithFormat.return_value = scaled
+        self.renderer.present_image(self.path)
+        self.sdl.SDL_ConvertSurfaceFormat.assert_called_once_with(original, 32, 0)
+        self.sdl.SDL_BlitScaled.assert_called_once_with(converted, None, scaled, None)
+        self.assertEqual([c.args[0] for c in self.sdl.SDL_FreeSurface.call_args_list],
+                         [converted, original, scaled])
+        self.sdl.SDL_SetSurfaceBlendMode.assert_any_call(scaled, 1)
+
+    def test_scale_failure_releases_surfaces_and_preserves_error(self):
+        self.initialize()
+        original = self.make_surface(4000, 3000)
+        scaled = self.make_surface(2048, 1536)
+        self.img.IMG_Load.return_value = original
+        self.sdl.SDL_CreateRGBSurfaceWithFormat.return_value = scaled
+        self.sdl.SDL_BlitScaled.return_value = -1
+        self.sdl.SDL_GetError.return_value = b"scale failed"
+        self.sdl.SDL_FreeSurface.side_effect = lambda _: setattr(
+            self.sdl.SDL_GetError, "return_value", b"overwritten")
+        with self.assertRaisesRegex(RendererError, "SDL_BlitScaled.*scale failed"):
+            self.renderer.present_image(self.path)
+        self.assertEqual([c.args[0] for c in self.sdl.SDL_FreeSurface.call_args_list], [scaled, original])
+        self.sdl.SDL_CreateTextureFromSurface.assert_not_called()
+
+    def test_scale_allocation_failure_releases_original(self):
+        self.initialize()
+        original = self.make_surface(4000, 3000)
+        self.img.IMG_Load.return_value = original
+        self.sdl.SDL_CreateRGBSurfaceWithFormat.return_value = None
+        self.sdl.SDL_GetError.return_value = b"allocation failed"
+        with self.assertRaisesRegex(RendererError, "SDL_CreateRGBSurfaceWithFormat.*allocation failed"):
+            self.renderer.present_image(self.path)
+        self.sdl.SDL_FreeSurface.assert_called_once_with(original)
+        self.sdl.SDL_CreateTextureFromSurface.assert_not_called()
+
+    def test_contain_keeps_entire_source_centered(self):
+        self.renderer = SDLRenderer(fullscreen=False, fit="contain")
+        self.initialize()
+        self.renderer.present_image(self.path)
+        args = self.sdl.SDL_RenderCopy.call_args.args
+        crop, dest = args[2]._obj, args[3]._obj
+        self.assertEqual((crop.x, crop.y, crop.w, crop.h), (0, 0, 1600, 900))
+        self.assertEqual((dest.x, dest.y, dest.w, dest.h), (0, 273, 450, 253))
+
+    def test_rotated_contain_keeps_entire_source_centered(self):
+        self.set_output_size(1600, 900)
+        for rotation in (90, 270):
+            with self.subTest(rotation=rotation):
+                self.renderer = SDLRenderer(rotation=rotation, fit="contain")
+                self.initialize()
+                self.renderer.present_image(self.path)
+                args = self.sdl.SDL_RenderCopyExF.call_args.args
+                crop, dest = args[2]._obj, args[3]._obj
+                self.assertEqual((crop.x, crop.y, crop.w, crop.h), (0, 0, 1600, 900))
+                self.assertEqual((dest.x, dest.y, dest.w, dest.h), (350, 197, 900, 506))
+                self.assertEqual(args[4], rotation)
+                self.renderer.shutdown()
+
+    def set_texture_size(self, width, height):
+        def texture_size(_, fmt, access, w, h):
+            w._obj.value, h._obj.value = width, height
+            return 0
+        self.sdl.SDL_QueryTexture.side_effect = texture_size
+
+    def test_auto_fit_selects_per_image_and_logs_decision(self):
+        self.renderer = SDLRenderer(fullscreen=False, fit="auto")
+        self.initialize()
+        with self.assertLogs("art_mirror.renderers.sdl_renderer", level="INFO") as logs:
+            self.set_texture_size(640, 640)
+            self.renderer.present_image(self.path)
+            args = self.sdl.SDL_RenderCopy.call_args.args
+            crop, dest = args[2]._obj, args[3]._obj
+            self.assertEqual((crop.x, crop.y, crop.w, crop.h), (0, 0, 640, 640))
+            self.assertEqual((dest.x, dest.y, dest.w, dest.h), (0, 175, 450, 450))
+            self.set_texture_size(600, 800)
+            self.renderer.present_image(Path("/images/next.jpg"))
+            args = self.sdl.SDL_RenderCopy.call_args.args
+            crop = args[2]._obj
+            self.assertEqual((crop.x, crop.y, crop.w, crop.h), (75, 0, 450, 800))
+            self.assertIsNone(args[3])
+        self.assertEqual(len(logs.output), 2)
+        self.assertIn("cover_crop=43.8% | limit=40% | selected=contain", logs.output[0])
+        self.assertIn("cover_crop=25.0% | limit=40% | selected=cover", logs.output[1])
+
+    def test_auto_fit_uses_custom_crop_limit(self):
+        self.renderer = SDLRenderer(fullscreen=False, fit="auto", auto_crop_limit_percent=45)
+        self.initialize()
+        self.set_texture_size(640, 640)
+        self.renderer.present_image(self.path)
+        self.assertIsNone(self.sdl.SDL_RenderCopy.call_args.args[3])
+
+    def test_auto_fit_recomputes_on_window_resize_without_reloading_or_relogging(self):
+        self.renderer = SDLRenderer(fullscreen=False, fit="auto")
+        self.initialize()
+        with self.assertLogs("art_mirror.renderers.sdl_renderer", level="INFO") as logs:
+            self.set_texture_size(1600, 900)
+            self.renderer.present_image(self.path)
+            self.assertIsNotNone(self.sdl.SDL_RenderCopy.call_args.args[3])
+            self.set_output_size(1600, 900)
+            self.set_event(self.sdl.SDL_WINDOWEVENT, window_event=self.sdl.SDL_WINDOWEVENT_SIZE_CHANGED)
+            self.renderer.wait_event(250)
+            self.assertIsNone(self.sdl.SDL_RenderCopy.call_args.args[3])
+        self.assertEqual(len(logs.output), 1)
+        self.img.IMG_Load.assert_called_once()
+
+    def test_rotated_auto_fit_uses_logical_portrait_dimensions(self):
+        self.set_output_size(1600, 900)
+        for rotation in (90, 270):
+            with self.subTest(rotation=rotation):
+                self.renderer = SDLRenderer(rotation=rotation, fit="auto")
+                self.initialize()
+                self.set_texture_size(600, 800)
+                self.renderer.present_image(self.path)
+                args = self.sdl.SDL_RenderCopyExF.call_args.args
+                crop = args[2]._obj
+                self.assertEqual((crop.x, crop.y, crop.w, crop.h), (75, 0, 450, 800))
+                self.set_texture_size(640, 640)
+                self.renderer.present_image(Path("/images/next.jpg"))
+                args = self.sdl.SDL_RenderCopyExF.call_args.args
+                crop, dest = args[2]._obj, args[3]._obj
+                self.assertEqual((crop.x, crop.y, crop.w, crop.h), (0, 0, 640, 640))
+                self.assertEqual((dest.x, dest.y, dest.w, dest.h), (350, 0, 900, 900))
+                self.renderer.shutdown()
+
+    def test_invalid_auto_crop_limit_is_rejected(self):
+        for limit in (-1, 101, True, "40", float("nan")):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                SDLRenderer(fit="auto", auto_crop_limit_percent=limit)
+
+    def test_invalid_fit_is_rejected(self):
+        for fit in ("stretch", None, True):
+            with self.subTest(fit=fit), self.assertRaises(ValueError):
+                SDLRenderer(fit=fit)
 
     def test_replaces_old_texture_only_after_new_presentation(self):
         self.initialize()
@@ -333,7 +508,7 @@ class SDLRendererTests(unittest.TestCase):
             self.sdl.SDL_GetError, "return_value", b"overwritten")
         with self.assertRaisesRegex(RendererError, "SDL_CreateTextureFromSurface.*art.jpg.*GPU allocation failed"):
             self.renderer.present_image(self.path)
-        self.sdl.SDL_FreeSurface.assert_called_once_with("surface")
+        self.sdl.SDL_FreeSurface.assert_called_once_with(self.surface)
         self.sdl.SDL_RenderPresent.assert_not_called()
 
     def test_render_failure_destroys_new_texture_and_retains_old_until_shutdown(self):

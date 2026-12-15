@@ -41,10 +41,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             logger.warning("%s; starting with an empty gallery", error)
             paths = []
 
-        logger.info("Gallery: %s | %d candidates | interval=%g s | order=%s",
-                    config.images_directory, len(paths), config.interval_seconds, config.order)
+        logger.info("Gallery: %s | %d candidates | interval=%g s | order=%s | fit=%s | auto_crop_limit_percent=%g",
+                    config.images_directory, len(paths), config.interval_seconds, config.order, config.fit,
+                    config.auto_crop_limit_percent)
         gallery = Gallery(paths, order=config.order)
-        renderer = SDLRenderer(fullscreen=not args.windowed, rotation=args.rotation)
+        renderer = SDLRenderer(fullscreen=not args.windowed, rotation=args.rotation, fit=config.fit,
+                               auto_crop_limit_percent=config.auto_crop_limit_percent)
         return Application(gallery, renderer, config.interval_seconds).run()
     except ConfigError as error:
         logger.error("%s", error)
