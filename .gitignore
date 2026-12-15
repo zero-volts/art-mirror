@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Local environment and data
+.env
+.env.*
+.DS_Store
+images/*
+!images/README.md
+
+# Private working notes and documentation
+/.local/
+/AGENTS.md
+/docs/ai-workflow.md

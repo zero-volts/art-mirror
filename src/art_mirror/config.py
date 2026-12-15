@@ -1,0 +1,62 @@
+"""Application configuration loaded from a local JSON file."""
+
+import json
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+
+DEFAULT_INTERVAL_SECONDS = 600.0
+DEFAULT_ORDER = "random"
+
+
+@dataclass(frozen=True)
+class Config:
+    images_directory: Path
+    interval_seconds: float = DEFAULT_INTERVAL_SECONDS
+    order: str = DEFAULT_ORDER
+
+
+class ConfigError(ValueError):
+    """The configuration file or its values are invalid."""
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def load_config(path: Path) -> Config:
+    """Load, validate and resolve configuration relative to its file."""
+    try:
+        path = Path(path).resolve()
+        with path.open(encoding="utf-8") as file:
+            data = json.load(file, parse_constant=_reject_json_constant)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise ConfigError(f"Cannot read configuration {path}: {error}") from error
+
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: configuration must be a JSON object")
+
+    directory = data.get("images_directory", "images")
+    if not isinstance(directory, str) or not directory.strip() or "\x00" in directory:
+        raise ConfigError(f"{path}: images_directory must be a non-empty path")
+    try:
+        images_directory = (path.parent / directory).resolve()
+    except (OSError, ValueError, RuntimeError) as error:
+        raise ConfigError(f"{path}: invalid images_directory: {error}") from error
+
+    interval = data.get("interval_seconds", DEFAULT_INTERVAL_SECONDS)
+    if isinstance(interval, bool) or not isinstance(interval, (int, float)):
+        raise ConfigError(f"{path}: interval_seconds must be a positive finite number")
+    try:
+        interval = float(interval)
+    except OverflowError as error:
+        raise ConfigError(f"{path}: interval_seconds is too large") from error
+    if not math.isfinite(interval) or interval <= 0:
+        raise ConfigError(f"{path}: interval_seconds must be a positive finite number")
+
+    order = data.get("order", DEFAULT_ORDER)
+    if order not in ("random", "sequential"):
+        raise ConfigError(f"{path}: order must be 'random' or 'sequential'")
+
+    return Config(images_directory=images_directory, interval_seconds=interval, order=order)

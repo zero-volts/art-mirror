@@ -1,0 +1,5 @@
+{
+    "images_directory": "images",
+    "interval_seconds": 30,
+    "order": "sequential"
+}

@@ -1,0 +1,161 @@
+"""Exercise composition, arguments and configuration without loading SDL."""
+
+import contextlib
+import io
+import json
+import logging
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from art_mirror import __main__ as cli
+from art_mirror.gallery import Gallery
+
+
+class MainTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.config = self.root / "gallery.json"
+        self.images = self.root / "photos"
+        self.images.mkdir()
+        self.image = self.images / "art.jpg"
+        self.image.write_bytes(b"candidate")
+        self.config.write_text(json.dumps({
+            "images_directory": "photos", "interval_seconds": 2.5,
+        }), encoding="utf-8")
+
+        def mock(name, **kwargs):
+            patcher = patch.object(cli, name, **kwargs)
+            self.addCleanup(patcher.stop)
+            return patcher.start()
+
+        self.renderer = mock("SDLRenderer")
+        self.gallery = mock("Gallery", wraps=Gallery)
+        self.application = mock("Application")
+        self.application.return_value.run.return_value = 0
+        self.logging_config = patch.object(cli.logging, "basicConfig")
+        self.addCleanup(self.logging_config.stop)
+        self.configure_logging = self.logging_config.start()
+
+    def args(self, *extra):
+        return ["--config", str(self.config), *extra]
+
+    def test_composes_real_config_and_catalog_with_application(self):
+        self.assertEqual(cli.main(self.args("--windowed")), 0)
+        self.renderer.assert_called_once_with(fullscreen=False, rotation=0)
+        self.gallery.assert_called_once_with([self.image], order="random")
+        gallery, renderer, seconds = self.application.call_args.args
+        self.assertIsInstance(gallery, Gallery)
+        self.assertEqual(gallery.next_candidate(), self.image)
+        self.assertIs(renderer, self.renderer.return_value)
+        self.assertEqual(seconds, 2.5)
+        self.application.return_value.run.assert_called_once_with()
+
+    def test_composes_sequential_order_from_configuration(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["order"] = "sequential"
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        another = self.images / "A.png"
+        another.write_bytes(b"candidate")
+        with self.assertLogs(cli.__name__, level="INFO") as logs:
+            self.assertEqual(cli.main(self.args()), 0)
+        self.gallery.assert_called_once_with([another, self.image], order="sequential")
+        gallery = self.application.call_args.args[0]
+        self.assertEqual(gallery.next_candidate(), another)
+        self.assertIn("order=sequential", logs.output[0])
+
+    def test_invalid_order_returns_before_renderer(self):
+        self.config.write_text('{"order": "unknown"}', encoding="utf-8")
+        with self.assertLogs(cli.__name__, level="ERROR"):
+            self.assertEqual(cli.main(self.args()), 1)
+        self.renderer.assert_not_called()
+
+    def test_default_config_is_config_json_in_working_directory(self):
+        with patch.object(cli, "load_config", side_effect=cli.ConfigError("test")) as load:
+            with self.assertLogs(cli.__name__, level="ERROR"):
+                self.assertEqual(cli.main([]), 1)
+            load.assert_called_once_with(Path("config.json"))
+
+    def test_fullscreen_and_explicit_rotation(self):
+        self.assertEqual(cli.main(self.args("--rotation", "270")), 0)
+        self.renderer.assert_called_once_with(fullscreen=True, rotation=270)
+
+    def test_default_fullscreen_zero_rotation(self):
+        self.assertEqual(cli.main(self.args()), 0)
+        self.renderer.assert_called_once_with(fullscreen=True, rotation=0)
+
+    def test_logging_is_configured_once_for_console(self):
+        self.assertEqual(cli.main(self.args()), 0)
+        self.configure_logging.assert_called_once()
+        options = self.configure_logging.call_args.kwargs
+        self.assertEqual(options["level"], logging.INFO)
+        for token in ("%(asctime)s", "%(levelname)s", "%(name)s", "%(message)s"):
+            self.assertIn(token, options["format"])
+        self.assertNotIn("filename", options)
+        self.assertNotIn("handlers", options)
+
+    def test_invalid_config_exits_before_renderer_or_catalog(self):
+        self.config.write_text('{"interval_seconds": 0}', encoding="utf-8")
+        with patch.object(cli, "discover_images") as catalog:
+            with self.assertLogs(cli.__name__, level="ERROR") as logs:
+                self.assertEqual(cli.main(self.args()), 1)
+            catalog.assert_not_called()
+        self.assertIn("interval_seconds", logs.output[0])
+        self.renderer.assert_not_called()
+        self.application.assert_not_called()
+
+    def test_missing_config_is_diagnosed(self):
+        self.config.unlink()
+        with self.assertLogs(cli.__name__, level="ERROR") as logs:
+            self.assertEqual(cli.main(self.args()), 1)
+        self.assertIn("Cannot read configuration", logs.output[0])
+        self.renderer.assert_not_called()
+
+    def test_missing_catalog_logs_reason_and_runs_empty_gallery(self):
+        self.image.unlink()
+        self.images.rmdir()
+        with self.assertLogs(cli.__name__, level="WARNING") as logs:
+            self.assertEqual(cli.main(self.args()), 0)
+        self.assertIn("Cannot scan image directory", logs.output[0])
+        self.gallery.assert_called_once_with([], order="random")
+        self.application.return_value.run.assert_called_once_with()
+
+    def test_empty_catalog_is_passed_to_application(self):
+        self.image.unlink()
+        self.assertEqual(cli.main(self.args()), 0)
+        self.gallery.assert_called_once_with([], order="random")
+
+    def test_application_exit_code_is_forwarded(self):
+        for code in (1, 130):
+            with self.subTest(code=code):
+                self.application.return_value.run.return_value = code
+                self.assertEqual(cli.main(self.args()), code)
+
+    def test_interrupt_during_composition_returns_130(self):
+        with patch.object(cli, "discover_images", side_effect=KeyboardInterrupt):
+            self.assertEqual(cli.main(self.args()), 130)
+        self.renderer.assert_not_called()
+
+    def test_invalid_rotation_and_windowed_rotation_are_rejected(self):
+        for arguments in (["--rotation", "180"], ["--windowed", "--rotation", "90"]):
+            with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    cli.main(self.args(*arguments))
+                self.assertEqual(error.exception.code, 2)
+        self.renderer.assert_not_called()
+
+    def test_help_exits_without_constructing_renderer(self):
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            with self.assertRaises(SystemExit) as error:
+                cli.main(["--help"])
+        self.assertEqual(error.exception.code, 0)
+        for name in ("--config", "--windowed", "--rotation"):
+            self.assertIn(name, stdout.getvalue())
+        self.renderer.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
