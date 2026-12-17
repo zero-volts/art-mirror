@@ -2,7 +2,7 @@
 
 ## Scope and Status
 
-Art Mirror V0.1 implements the gallery, CLI, configurable playback order and renderer rotation. Component tests and basic operation on Raspberry Pi 3B+ have been verified. Full product acceptance and the dedicated profile remain pending.
+Art Mirror V0.1 implements the gallery, CLI, configurable playback order and renderer rotation. The opt-in SDL3 gallery and manual mirror also passed benchmarks on Raspberry Pi 3B+. Full product acceptance, automatic mode switching, integrated camera removal and dedicated deployment remain pending.
 
 Preliminary performance results and tests were recorded on 2026-12-15. T02 figures refer to the isolated prototype, not the full V0.1 application.
 
@@ -115,13 +115,703 @@ PYTHONPATH=src python3 -m unittest discover -s tests -q
 SDL_VIDEODRIVER=dummy PYTHONPATH=src .venv/bin/python examples/03-gallery/verify_dummy.py
 ```
 
+## T04.4 — Integrated Gallery Benchmark (2026-12-15)
+
+The [benchmark tool](../examples/04-gallery-benchmark/README.md) measures the real Linux gallery process without changing production code or its original configuration. It records actual image changes, consecutive repeats, invalid-image warnings, renderer diagnostics, CPU, sample-based RSS/high-water mark, system available memory and swap.
+
+- Production unit tests: **179/179 passed**.
+- Benchmark-specific unit/process tests: **10/10 passed** on macOS, with synthetic Linux proc data and actual child subprocesses.
+- Native macOS SDL dummy smoke: 2.5 seconds, 0.2-second interval, 12 confirmed presentations and 11 actual changes; the benchmark stopped the production gallery through SIGINT (exit code 130). Resource samples were simulated to test orchestration only, not measured.
+- Physical Raspberry Pi 3B+ benchmarks: **accelerated Wayland, 30-minute normal-interval Wayland and accelerated KMSDRM run criteria passed** (reported results below). The user confirmed physical portrait orientation and desktop restoration after KMSDRM. Normal-interval KMSDRM measurements and broader fit/recovery checks remain pending.
+
+### Raspberry Pi 3B+ — Accelerated Wayland Run (2026-12-15)
+
+User-provided benchmark summary. Raspberry Pi OS 64-bit, kernel 6.18.65+rpt-rpi-v8, Python 3.13.5, SDL Wayland/OpenGL accelerated renderer, 900×1600 output, rotation 0, maximum texture 2048×2048. Sequential playback, cover fitting, two-second temporary interval and one-second sample period. The auto-fit crop limit was recorded as 40%, but was inactive in cover mode.
+
+| Measurement | Result |
+|---|---:|
+| Elapsed time | 150.002 s |
+| Samples | 151 |
+| Confirmed presentations / changes | 69 / 68 |
+| Required changes | 50 |
+| Consecutive repeats / invalid images / error logs | 0 / 0 / 0 |
+| CPU, mean (one logical core) | 6.827% |
+| CPU, windows with presentations | 11.915% (69 windows) |
+| CPU, windows without presentations | 2.513% (81 windows) |
+| RSS, first presentation sample / last sample | 96.10 / 113.20 MiB |
+| Sampled RSS range after first presentation | 96.03–125.06 MiB |
+| Sampled peak RSS | 130.63 MiB |
+| System available RAM, before / minimum / after | 594.45 / 464.77 / 512.10 MiB |
+| System swap, before / maximum / after | 0 / 0 / 0 MiB |
+| Shutdown | SIGINT; application exit code 130 |
+| Run criteria met | true |
+
+```bash
+XDG_RUNTIME_DIR=/run/user/$(id -u) \
+WAYLAND_DISPLAY=wayland-0 SDL_VIDEODRIVER=wayland \
+python3 examples/04-gallery-benchmark/benchmark_gallery.py \
+  --duration 150 --interval 2 --min-changes 50 \
+  --report /tmp/art-mirror-wayland-fast.json
+```
+
+The run exceeded the required change count by 18, retained available system memory and did not use swap. It completed without reported errors. Resident memory increased by 17.10 MiB between the first presentation sample and the last sample; system available memory after exit was 82.35 MiB below the initial reading. These snapshot differences do not establish a memory leak or its absence: they may reflect different image dimensions, allocator or graphics resources, filesystem caching, and unrelated system activity. CPU windows without presentations are only an approximation of idle behavior. The report does not establish full-cycle ordering, visual correctness of each presentation, memory stability over extended operation or Zero 2 W compatibility.
+
+### Raspberry Pi 3B+ — 30-Minute Wayland Run (2026-12-15)
+
+User-provided report; same ARM64 kernel/Python and Wayland/OpenGL accelerated renderer, 900×1600 output, rotation 0, cover fit, texture limit 2048×2048, sequential order. Normal configured interval: 30 seconds; sample period: one second. The benchmark completed with no minimum change count override.
+
+| Measurement | Accelerated (2 s interval) | Normal (30 s interval) |
+|---|---:|---:|
+| Elapsed time | 150.002 s | 1800.003 s |
+| Samples | 151 | 1796 |
+| Confirmed presentations / changes | 69 / 68 | 60 / 59 |
+| Consecutive repeats / invalid images / error logs | 0 / 0 / 0 | 0 / 0 / 0 |
+| Mean CPU (% of one core) | 6.827% | 0.642% |
+| CPU, windows with presentations | 11.915% | 14.397% (60 windows) |
+| CPU, windows without presentations | 2.513% | 0.167% (1735 windows) |
+| RSS first presentation sample / last sample | 96.10 / 113.20 MiB | 96.28 / 113.60 MiB |
+| Sampled RSS range after first presentation | 96.03–125.06 MiB | 96.28–125.42 MiB |
+| Sampled peak RSS | 130.63 MiB | 130.78 MiB |
+| System available RAM before / minimum / after | 594.45 / 464.77 / 512.10 MiB | 627.10 / 488.94 / 568.63 MiB |
+| System swap before / maximum / after | 0 / 0 / 0 MiB | 0 / 0 / 0 MiB |
+| Shutdown | SIGINT; exit 130 | SIGINT; exit 130 |
+| Run criteria met | true | true |
+
+```bash
+XDG_RUNTIME_DIR=/run/user/$(id -u) \
+WAYLAND_DISPLAY=wayland-0 SDL_VIDEODRIVER=wayland \
+python3 examples/04-gallery-benchmark/benchmark_gallery.py \
+  --duration 1800 --report /tmp/art-mirror-wayland-normal.json
+```
+
+The normal session met the duration requirement and rendered 60 presentations without errors or consecutive repeats. Its peak resident memory was only 0.15 MiB above the accelerated run, the last RSS sample was 0.40 MiB higher, and the normal session had a 17.32 MiB difference between its own first presentation and last RSS samples. These observations are consistent with similar process memory bounds across the two tests, but sampled summary statistics do not establish a leak-free long-term trend. System available RAM decreased by 58.47 MiB between before and after the session; this is a system-wide metric, not evidence of a process leak. Swap remained unused. CPU averages with or without presentation logs represent sampling windows, not exact decode or idle timings.
+
+The 30-minute session provides the normal-interval SDL2 Wayland baseline on the tested Pi 3B+ and local gallery configuration. It does not demonstrate stability at the default 600-second interval, complete cycle ordering, other hardware or future camera workloads. Next: validate direct KMSDRM orientation and desktop restoration; compare accelerated and normal workloads under equivalent conditions when practical. Use this SDL2 baseline when evaluating SDL3, retaining the same gallery configuration and environment.
+
+```bash
+python3 -m unittest discover -s examples/04-gallery-benchmark -q
+PYTHONPATH=src python3 -m unittest discover -s tests -q
+```
+
+### Raspberry Pi 3B+ — Accelerated KMSDRM Run (2026-12-15)
+
+User-provided report. ARM64 kernel 6.18.65+rpt-rpi-v8, Python 3.13.5, native landscape output 1600×900, requested rotation 90° (logical portrait area 900×1600), KMSDRM/OpenGL accelerated renderer, 2048×2048 texture limit. Sequential order, cover fit, two-second temporary interval, one-second sample period and 50 required changes; the desktop was stopped for the test. The report confirms successful renderer initialization and presentations. The user subsequently confirmed that the images appeared correctly in portrait orientation with rotation 90° and that the desktop was restored correctly after the test.
+
+| Measurement | Wayland (desktop) | KMSDRM (no desktop) |
+|---|---:|---:|
+| Elapsed time | 150.002 s | 150.002 s |
+| Samples | 151 | 151 |
+| Confirmed presentations / changes | 69 / 68 | 70 / 69 |
+| Consecutive repeats / invalid images / error logs | 0 / 0 / 0 | 0 / 0 / 0 |
+| Mean CPU (% of one core) | 6.827% | 8.847% |
+| CPU, windows with presentations | 11.915% | 13.553% (70 windows) |
+| CPU, windows without presentations | 2.513% | 4.710% (80 windows) |
+| RSS first presentation sample / last sample | 96.10 / 113.20 MiB | 95.84 / 113.17 MiB |
+| Sampled RSS range | 96.03–125.06 MiB | 95.84–124.99 MiB |
+| Sampled peak RSS | 130.63 MiB | 130.39 MiB |
+| System available RAM before / minimum / after | 594.45 / 464.77 / 512.10 MiB | 693.97 / 558.00 / 624.75 MiB |
+| System swap before / maximum / after | 0 / 0 / 0 MiB | 0 / 0 / 0 MiB |
+| Shutdown | SIGINT; exit 130 | SIGINT; exit 130 |
+| Run criteria met | true | true |
+
+The direct KMSDRM run exceeded the minimum by 19 changes and completed without reported errors. Available system RAM was higher by 99.52 MiB before launch, 93.23 MiB at the minimum reading, and 112.65 MiB after exit compared with the accelerated Wayland run. These are observed system-wide differences, not isolated measurements of desktop memory overhead. Process peak RSS differed by only 0.24 MiB. Mean process CPU was 2.020 percentage points of one core higher under KMSDRM. The benchmark does not measure total system CPU or establish why process CPU differs; output rotation and backend behavior may affect the comparison, and load can overlap sampled windows. Both runs used zero swap. The measurements support keeping a lightweight dedicated profile as a design candidate, pending normal-interval KMSDRM measurement, verification of additional fit/exit scenarios, and physical Zero 2 W testing.
+
+Reproduction (after the desktop is stopped using the [recovery procedure](../examples/03-gallery/README.md#kmsdrm-without-a-desktop) with sufficient timer duration; restore it immediately after testing):
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY SDL_VIDEODRIVER=kmsdrm \
+SDL_KMSDRM_DEVICE_INDEX=0 \
+python3 examples/04-gallery-benchmark/benchmark_gallery.py \
+  --rotation 90 --duration 150 --interval 2 --min-changes 50 \
+  --report /tmp/art-mirror-kmsdrm-fast.json
+```
+
+## T05 / T06 Preliminary Camera and Video Experiments (2026-12-15)
+
+While integrated gallery stability testing continues, the [USB camera discovery procedure](../examples/05-camera/README.md) was prepared and the [synthetic video rendering experiment](../examples/06-video-rendering/README.md) was run on the development Mac. The user has a USB webcam available; its model, V4L2 formats and capture behavior have not yet been measured.
+
+Native SDL dummy/software backend: both SDL_UpdateTexture and SDL_LockTexture/SDL_UnlockTexture passed at all three output rotations (0, 90, 270). Each combination reused one streaming texture for three generated 160×120 RGBA frames: 18 frame uploads in total, with four mirrored color samples and one black contain-margin sample checked per frame. Texture allocation and cleanup are isolated from the production application. The production unit suite still passed **179/179** tests.
+
+```bash
+SDL_VIDEODRIVER=dummy PYTHONPATH=src .venv/bin/python examples/06-video-rendering/verify_streaming.py
+PYTHONPATH=src python3 -m unittest discover -s tests -q
+```
+
+This verifies SDL's functional upload, logical mirror orientation and rotation behavior in a software renderer. It does not measure real video, hardware acceleration, capture throughput, frame rate, latency or the performance of either upload method. No camera was activated, no dependencies were installed, and no production configuration or code was changed. Camera capture tests will start after the ongoing gallery benchmark has finished.
+
+### SDL3 availability (2026-12-15)
+
+The Raspberry Pi user reported APT candidates `libsdl3-0` and `libsdl3-dev`, both version `3.2.10+ds-1` for Debian trixie arm64. Neither package was installed at the time of the check. This establishes repository availability only, not working camera or rendering backends. [ADR-0003](adr/0003-mirror-sdl-version.md) records the single-major-version constraint and conditional SDL3 migration plan. No SDL3 runtime tests had been performed at the time of that initial check; subsequent results are recorded below.
+
+#### macOS development environment
+
+Local inspection: macOS 27.2.1, Apple Silicon arm64; the existing project virtual environment uses Python 3.9.6 (arm64) and has PySDL2. Neither SDL3 nor SDL3_image was found through the library resolver, the usual framework and library paths, the Homebrew Cellar or the project virtual environment. No SDL3 Python module was found. Homebrew's installed-package query could not complete because an API cache lock could not be written under its prefix; the direct filesystem checks above were read-only. Homebrew Python 3.13.7 (arm64) is available separately, close to the Pi's Python 3.13.5.
+
+Homebrew publishes Apple Silicon packages for [SDL3](https://formulae.brew.sh/formula/sdl3) and [SDL3_image](https://formulae.brew.sh/formula/sdl3_image). The versions offered at the time of research were 3.4.22 and 3.4.10, respectively, newer than the Pi's reported SDL3 candidate 3.2.10. The experimental implementation must use API symbols supported by the target version, and verify actual runtime versions on both platforms. A separate SDL3 Python environment may use the existing Python 3.13 installation without replacing the SDL2 environment. PySDL3 is a candidate but its published release is a beta with an automatic native-binary download mechanism and does not list Python 3.9 among its supported classifiers. Native library loading and binding suitability are still unverified; no installation was performed.
+
+#### macOS SDL3 runtime smoke test (2026-12-15)
+
+After the user installed SDL3 and SDL3_image via Homebrew, the [isolated runtime smoke test](../examples/07-sdl3-environment/README.md) successfully loaded both native libraries with Python ctypes. Runtime versions: SDL **3.4.22**, SDL_image **3.4.10**. Both Python **3.13.7** and the existing project virtual environment's Python **3.9.6** passed the dummy/software renderer test. The test decoded synthetic 1600×900 JPEG and 900×1600 PNG fixtures, rendered to a 450×800 output with contain geometry, read three RGB samples per image and checked that non-black pixels were rendered. The compiled camera driver list was `coremedia, dummy`; the camera subsystem was not initialized and no camera frames were captured.
+
+```bash
+PYTHONPATH=src python3.13 examples/07-sdl3-environment/verify_sdl3.py
+PYTHONPATH=src .venv/bin/python examples/07-sdl3-environment/verify_sdl3.py
+PYTHONPATH=src python3.13 -m unittest discover -s tests -q
+```
+
+The existing production suite also passed **179/179** under Python 3.13.7. This verified the native Python access path on Mac without PySDL3; it did not certify a production binding, target SDL 3.2.10 compatibility, acceleration or live video at that point. An attempted Cocoa window run in the automated environment aborted (exit code 134) after printing library versions and compiled camera drivers but before printing renderer diagnostics. Cause unconfirmed. The user subsequently ran the visible Cocoa test from the macOS desktop terminal and confirmed correct portrait image display. Complete renderer diagnostics, including the actual renderer name, were not supplied, so hardware acceleration is not established by that report. No code was changed in the production gallery and the existing SDL2 environment was preserved.
+
+#### Raspberry Pi SDL3 runtime smoke test (2026-12-15)
+
+User-provided output from the physical Raspberry Pi 3B+, Python 3.13.5, native SDL **3.2.10** and SDL_image **3.2.4**. The same ctypes-based experiment used on Mac passed both the off-screen dummy/software renderer and a visible Wayland/OpenGL renderer at 450×800. The JPEG (1600×900) and PNG (900×1600) decoded successfully and returned the same sampled RGB values as the macOS dummy test:
+
+| Fixture | Sampled RGB pixels (both Pi backends and Mac dummy) |
+|---|---|
+| landscape.jpg | (58, 77, 119), (133, 209, 196), (58, 77, 119) |
+| portrait.png | (39, 110, 110), (245, 229, 183), (39, 110, 110) |
+
+```bash
+PYTHONPATH=src python3 examples/07-sdl3-environment/verify_sdl3.py
+XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-0 \
+SDL_VIDEODRIVER=wayland PYTHONPATH=src \
+python3 examples/07-sdl3-environment/verify_sdl3.py --visible
+```
+
+Compiled camera drivers reported: `v4l2, pipewire, dummy`. This does not demonstrate camera enumeration, permissions or frame acquisition. The Wayland renderer identified itself as OpenGL; the smoke tool does not independently report acceleration capabilities. SDL 3.2.10 API compatibility is established for the specific functions exercised by the experiment, not the complete camera and rendering APIs. No production adapter, KMSDRM, texture-limit behavior, performance or camera compatibility is claimed yet.
+
+#### T05 camera discovery and T06.2 SDL3 probe preparation (2026-12-15)
+
+User-provided Raspberry Pi USB/device listing identified a Logitech HD Pro Webcam C920 (USB vendor/product ID `046d:082d`) with V4L2 nodes `/dev/video0` and `/dev/video1`, plus `/dev/media3`. The internal bcm2835 codec/ISP nodes are distinct. The user subsequently queried both device nodes using `v4l2-ctl --info`: the `uvcvideo` driver (6.18.65) reports `/dev/video0` Device Caps = 0x04200001 (Video Capture, Streaming, Extended Pix Format), while `/dev/video1` Device Caps = 0x04a00000 (Metadata Capture, Streaming, Extended Pix Format). Select `/dev/video0` for video; the aggregate capabilities include both video and metadata but the node-specific flags distinguish them. Native formats, frame rates and actual frame acquisition remain pending. Camera serial number is intentionally omitted. This development webcam is not a minimum hardware requirement; a representative inexpensive UVC/HD device remains to be verified.
+
+The [isolated SDL3 camera probe](../examples/07-sdl3-environment/README.md#sdl3-camera-discovery-and-capture-only-diagnostic) was implemented. Native macOS dummy camera discovery succeeded with zero connected dummy cameras and no physical camera activation. Five hardware-independent tests passed for copying/freeing native camera lists, frame release and shutdown, zero-frame failure, removal failure and permission denial. Existing gallery tests passed **179/179** under Python 3.13.7.
+
+```bash
+SDL_CAMERA_DRIVER=dummy PYTHONPATH=src python3.13 examples/07-sdl3-environment/probe_camera.py
+PYTHONPATH=src python3.13 -m unittest discover -s examples/07-sdl3-environment -v
+PYTHONPATH=src python3.13 -m unittest discover -s tests -q
+```
+
+These tests do not establish real capture performance or the suitability of a production capture adapter. Physical SDL3 V4L2 discovery and exact advertised native capture profile tests remain pending; no footage is stored or displayed by the probe.
+
+#### T05 — Physical camera format discovery comparison (2026-12-15)
+
+User-provided full V4L2 format listing for `/dev/video0` and SDL3 camera discovery output, both from the Pi 3B+ with the Logitech C920, driver uvcvideo. Native SDL 3.2.10/Python 3.13.5 selected the V4L2 camera backend. SDL enumerated exactly one camera, the HD Pro Webcam C920.
+
+Comparing unique format/resolution/frame-rate combinations (normalizing V4L2 YUYV to SDL YUY2):
+
+| Format | V4L2 combinations | SDL3 combinations |
+|---|---:|---:|
+| YUYV / SDL YUY2 | 98 | 98 |
+| MJPG / SDL MJPG | 119 | 119 |
+| H264 | 119 | 0 |
+| Total | 336 | 217 |
+
+All advertised YUYV and MJPG triples match between the two listings with no extras or omissions. H264 modes are not exposed by the tested SDL3 V4L2 backend; no assumption is made about other SDL versions, drivers or decoding combinations. Discovery does not open the camera and does not prove successful capture.
+
+Representative profiles for the first capture-only tests (SDL camera index 0, format indices from this specific run):
+
+| Format index | Capture mode | Advertised FPS |
+|---:|---|---:|
+| 98 | 640×480 YUY2 | 15 |
+| 97 | 640×480 MJPG | 15 |
+| 24 | 1280×720 YUY2 | 10 |
+| 23 | 1280×720 MJPG | 10 |
+| 22 | 1280×720 MJPG | 15 |
+| 19 | 1280×720 MJPG | 30 |
+
+At 720p the C920 advertises YUYV at up to 10 FPS and MJPG at up to 30 FPS. This is a device-specific mode constraint; both formats advertise 30 FPS at 640×480. Test identical resolution/rate pairs for a format comparison, and test 15/30 FPS MJPG HD separately. Format indices are not persistent settings and must be resolved from each camera's discovered capabilities; always verify the actual negotiated mode. The next step is physical bounded capture tests using the existing probe, reporting frame delivery, CPU and RSS.
+
+
+#### T06.2 — Physical SDL3 capture-only benchmark (2026-12-15)
+
+User-provided results from the Pi 3B+ with the Logitech C920, native SDL 3.2.10 and V4L2 backend. Six separate 10-second capture windows ran with the existing probe (camera index 0, format indices from the discovery above). All six exited with status 0, negotiated the exact requested mode, and returned frames. No frame pixels were copied into Python, externally decoded, rendered or saved.
+
+| Index | Negotiated mode | Frames | Elapsed (s) | Mean FPS (full window) | Delivery FPS | First frame (ms) | Camera timestamp span (s) | CPU (% of one core) | Peak RSS (MiB) |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 98 | 640×480 YUY2 15 FPS | 147 | 10.004 | 14.69 | 15.00 | 235.2 | 9.732 | 1.67 | 25.55 |
+| 97 | 640×480 MJPG 15 FPS | 147 | 10.004 | 14.69 | 14.99 | 214.0 | 9.732 | 1.48 | 25.55 |
+| 24 | 1280×720 YUY2 10 FPS | 98 | 10.005 | 9.79 | 10.00 | 285.7 | 9.700 | 1.78 | 34.92 |
+| 23 | 1280×720 MJPG 10 FPS | 99 | 10.000 | 9.90 | 10.00 | 163.2 | 9.800 | 1.44 | 34.93 |
+| 22 | 1280×720 MJPG 15 FPS | 148 | 10.000 | 14.80 | 15.01 | 188.7 | 9.800 | 1.52 | 34.93 |
+| 19 | 1280×720 MJPG 30 FPS | 269 | 10.005 | 26.89 | 27.26 | 142.9 | 9.836 | 1.77 | 34.93 |
+
+Reproduction on the tested Pi (rediscover the camera and mode indices if the device or enumeration changes):
+
+```bash
+report_dir=$(mktemp -d /tmp/art-mirror-camera.XXXXXX)
+for format in 98 97 24 23 22 19; do
+  echo "=== Testing format $format ==="
+  SDL_CAMERA_DRIVER=v4l2 PYTHONPATH=src \
+    timeout --signal=INT --kill-after=5s 30s \
+    python3 examples/07-sdl3-environment/probe_camera.py \
+      --camera 0 --format "$format" --duration 10 > "$report_dir/$format.log" 2>&1
+  status=$?
+  tail -n 10 "$report_dir/$format.log"
+  echo "Exit status: $status"
+done
+echo "Reports: $report_dir"
+```
+
+Both format-matched comparisons delivered approximately the requested FPS (640×480 at 15 FPS and 1280×720 at 10 FPS). In capture-only measurements, MJPG consumed 0.19 and 0.34 percentage points of one core less, respectively; the peak RSS differences were at most 0.01 MiB. These single short runs do not establish a meaningful performance advantage or compare the cost of decoding MJPG versus converting YUY2 for display. All five 10/15 FPS runs delivered approximately their requested rates. The 30 FPS HD MJPG run delivered 27.26 FPS after the first frame (90.9% of nominal); the exact requested mode was negotiated, but sustained nominal delivery was not achieved in this run. No cause or dropped-frame location can be inferred from these measurements alone.
+
+The average FPS over the full capture window includes startup delay. Delivery FPS is calculated between the first and last acquisition times. First-frame delay is measured from the start of the capture loop after permission/format negotiation, not from camera open or scene change; it is not optical or end-to-end latency. CPU includes the process's acquisition/release work over the capture window, while peak RSS covers the process lifetime. These values do not include the full video pipeline or the gallery process and must not be added to their separate peaks to predict integrated memory usage.
+
+T06.2 capture-only feasibility is established for the six tested modes on this Pi/C920 combination. No production capture adapter, preview quality, sustained 30 FPS, Mac physical camera capture, disconnection behavior, inexpensive webcam or Zero 2 W compatibility is established. Proposed next experiment: a bounded standalone SDL3 mirrored preview on Mac and Pi, comparing native YUY2 and MJPG at matched resolutions/rates, reporting acquired/presented FPS, conversion/decode and rendering costs, process CPU/RSS and clean shutdown. Keep the existing SDL2 gallery baseline unchanged. Final frame contract and runtime selection remain pending.
+
+
+#### T06.2a — SDL3 mirror preview experiment (2026-12-15)
+
+The isolated [mirror preview](../examples/08-sdl3-mirror/README.md) was implemented following the approved capture-only feasibility evaluation. It reuses the existing SDL3 ctypes bindings, decodes native MJPG via an in-memory SDL3_image stream, uses SDL surface conversion to a common RGBA32 streaming texture, and uses SDL3 horizontal reflection and the existing pure geometry functions for contain/cover. One texture is reused across frames. Frame buffers and temporaries are released; camera recording and network transfer are absent. RGBA32 is an experimental normalization format, not the production Capture contract. `SDL_UpdateTexture` is a simple baseline; SDL documentation recommends considering locking for frequent texture updates. No production code or dependencies were changed.
+
+Local macOS tests: ARM64, Python 3.13.7 and 3.9.6, SDL 3.4.22, SDL_image 3.4.10. Hidden dummy/software renderer, 450×800, VSync reported 0. Each Python environment successfully uploaded three synthetic YUY2 frames at each rotation (0/90/270), with logical mirrored quadrant red-channel samples `[98, 28, 239, 157]` and black margins. Three compressed synthetic JPEG uploads decoded via SDL3_image and verified center RGB `(133, 209, 196)` and black margins. The JPEG test uses a simulated MJPG surface prefix containing the existing fixture's compressed bytes. These are functional checks, not throughput measurements; no camera was opened. Eleven new hardware-independent tests passed in both Python environments, plus the existing 179 production tests and five camera-probe tests under Python 3.13.7.
+
+```bash
+PYTHONPATH=src python3.13 examples/08-sdl3-mirror/preview_mirror.py --self-test
+PYTHONPATH=src .venv/bin/python examples/08-sdl3-mirror/preview_mirror.py --self-test
+PYTHONPATH=src python3.13 -m unittest discover -s examples/08-sdl3-mirror -q
+PYTHONPATH=src .venv/bin/python -m unittest discover -s examples/08-sdl3-mirror -q
+PYTHONPATH=src python3.13 -m unittest discover -s examples/07-sdl3-environment -q
+PYTHONPATH=src python3.13 -m unittest discover -s tests -q
+```
+
+Next: run the target-native synthetic test on Pi SDL 3.2.10/SDL_image 3.2.4, real window and camera on Mac when available, and physical fullscreen Wayland preview on the Pi. Compare six matched C920 profiles using the same ten-second windows as capture-only testing, collecting actual negotiation, acquisition/presentation counts and FPS, conversion/upload/render wall times, CPU and peak RSS. Log color, mirror orientation, visual smoothness and cleanup; assess contain versus cover separately. No optical latency, acceleration, sustained frame rate, physical disconnection, production adapter, target version coverage of new functions or Zero 2 W validation is claimed by the local tests. The official SDL API references and relevant Raspberry Pi forum discussions are linked in the experiment README.
+
+
+##### First physical mirror preview and latency investigation (2026-12-15)
+
+User-provided physical Pi 3B+ result: Python 3.13.5, SDL 3.2.10, SDL_image 3.2.4, Wayland/OpenGL, VSync 0, C920 device index 0/mode 22, requested and negotiated 1280×720 MJPG at 15 FPS, first returned surface MJPG. Used `--fullscreen --duration 20 --fit cover`. Initial output reported 450×800 before fullscreen presentation; the user visually confirmed that cover filled the physical screen. Final output dimensions were not reported. The user observed approximately two seconds of visual delay and insufficient fluidity, and confirmed return to the desktop after interrupting the test with Ctrl+C. This is a qualitative observation, not a calibrated latency measurement. The original tool printed `Interrupted; native resources released.` but did not print a benchmark summary for interrupted runs. Consequently no numeric presentation FPS, stage timing, CPU or RSS is available; no cause of the lag is established. Basic physical preview and desktop restoration are verified for this profile; temporal performance is not acceptable yet.
+
+The experiment was updated to report cumulative FPS and stage timings approximately every five seconds and preserve a partial summary on first Ctrl+C during the capture loop (exit 130, not a full-duration success). A new relative capture delay metric compares elapsed host acquisition time with elapsed nonzero monotonic camera timestamps, without assuming a common clock epoch. It indicates change relative to the first valid acquisition, not absolute frame age, queue length or optical latency. Invalid/regressing timestamps make the metric unavailable. This instrumentation does not change capture mode, queue policy, pixel conversion or renderer. Fourteen simulated tests passed on Mac Python 3.13.7 and 3.9.6 (three additional checks for interruption and timestamp metrics); the existing 179 production tests and native synthetic mirror test also passed under Python 3.13.7. The revised diagnostic still needs physical Pi testing.
+
+Next: compare mode 22 again with 640×480 YUY2 (98) and MJPG (97), all at 15 FPS using fullscreen cover, ten-second windows, same lighting and the same graphics backend. Compare acquisition/presentation rates, conversion, texture upload and render timings, and relative capture delay. Observe visual lag separately. An SDL camera FIFO can accumulate older frames or drop upcoming frames when frames are not returned promptly; see [SDL frame release documentation](https://wiki.libsdl.org/SDL3/SDL_ReleaseCameraFrame). Related Raspberry Pi [USB webcam MJPEG discussion](https://forums.raspberrypi.com/viewtopic.php?p=2165457) provides device-format context, not a diagnosis of the observed delay. Evaluate a latest-frame policy or more efficient native YUV path only after baseline measurements; no production changes or additional dependencies are required for diagnosis.
+
+
+##### Fullscreen Wayland mirror benchmark — three 15 FPS profiles (2026-12-15)
+
+User-provided results from the Pi 3B+/C920 with Python 3.13.5, SDL 3.2.10, SDL_image 3.2.4, V4L2 camera, Wayland video, OpenGL renderer and VSync reported 0. Each run used `--fullscreen --fit cover --duration 10` (rotation 0), displayed at a final reported output of 900×1600, negotiated its exact advertised mode, and completed with `reason=duration_reached`. Initial output was 450×800 before fullscreen configuration. The application acquired and presented the same number of frames in each run; this does not include frames discarded internally by the camera/SDL or prove physical monitor delivery of every presentation.
+
+| Measurement | Index 98: 640×480 YUY2 | Index 97: 640×480 MJPG | Index 22: 1280×720 MJPG |
+|---|---:|---:|---:|
+| Requested / negotiated FPS | 15 / 15 | 15 / 15 | 15 / 15 |
+| Acquired / presented | 109 / 109 | 95 / 95 | 85 / 85 |
+| Elapsed (s) | 10.094 | 10.126 | 10.037 |
+| Acquisition FPS (first-last) | 11.14 | 9.67 | 8.61 |
+| Presentation FPS (first-last) | 10.94 | 9.50 | 8.62 |
+| Mean presented FPS (whole window) | 10.80 | 9.38 | 8.47 |
+| First presentation delay (ms) | 218.2 | 232.5 | 297.1 |
+| Mean conversion (ms) | 6.18 | 10.24 | 29.20 |
+| Mean texture upload (ms) | 2.62 | 2.59 | 8.08 |
+| Mean draw + present (ms) | 81.08 | 90.60 | 77.29 |
+| Sum of the three mean stage durations (ms) | 89.88 | 103.43 | 114.57 |
+| Relative capture delay, end / max (ms) | 494.5 / 844.6 | 585.4 / 928.4 | 755.4 / 967.4 |
+| Process CPU (% of one core) | 11.46 | 13.75 | 33.27 |
+| Process peak RSS (MiB) | 98.83 | 100.17 | 113.74 |
+
+All corresponding capture-only runs previously delivered about 15 FPS after startup. In the live preview none reached nominal delivery. The draw/present stage alone exceeded the 66.67 ms nominal per-frame budget for every mode and accounted for roughly 90%, 88%, and 67% of the measured stage sums, respectively. HD MJPG decoding/conversion and upload also cost more than the 480p profiles. The greatest measured wall-time cost is in the graphics stage, not the acquisition-only path. This does not identify a specific GPU, driver or compositor failure, nor show the true GPU execution time: SDL may batch drawing until presentation. Low measured process CPU does not establish low total system CPU/GPU use. The reported renderer name does not independently prove hardware acceleration. Positive relative capture delay changes are consistent with increased frame age, not a direct measurement of absolute backlog or optical latency. The user did not provide new subjective latency or smoothness observations for these three runs.
+
+The preview now separately reports `mean_draw_ms` (output size query, geometry, clear and draw submission) and `mean_present_call_ms` (wall time inside SDL_RenderPresent), retaining `mean_render_present_ms` as their sum. The instrumentation does not force a flush, change graphics backends or alter the pixel pipeline. Fifteen simulated preview tests passed under macOS Python 3.13.7 and 3.9.6, and the 179 production tests plus native synthetic mirror test passed under Python 3.13.7. Physical verification of the new instrumentation is pending. See [SDL rendering presentation](https://wiki.libsdl.org/SDL3/SDL_RenderPresent), [batching](https://wiki.libsdl.org/SDL3/SDL_FlushRenderer), and [renderer selection](https://wiki.libsdl.org/SDL3/SDL_HINT_RENDER_DRIVER). Related Raspberry Pi forum [Wayland/KMS rendering comparison on Pi 5](https://forums.raspberrypi.com/viewtopic.php?t=359190) and [OpenGL fullscreen performance on Pi 3](https://forums.raspberrypi.com/viewtopic.php?t=257692) are contextual reports, not evidence of the cause on our tested device.
+
+Next controlled comparison: keep C920 mode 98, cover, 15 FPS and ten-second windows, test Wayland/OpenGL at 450×800 windowed versus 900×1600 fullscreen; then Wayland/OpenGL ES 2 fullscreen via `SDL_RENDER_DRIVER=opengles2` if available. Verify actual renderer and final output each time. If presentation remains slow, compare SDL3 KMSDRM in a separate recovered desktop-stop session, keeping logical output size/fit/camera mode fixed. No runtime migration, new dependency, frame-dropping policy or production code change is implied by these results.
+
+
+##### Graphics-stage comparison: Wayland windowed versus fullscreen (2026-12-15)
+
+User-provided results from the physical Pi 3B+/C920, Python 3.13.5, SDL 3.2.10, SDL_image 3.2.4, V4L2 camera, Wayland video. All three runs used camera 0 / format 98 (640×480 YUY2 at 15 FPS), cover fit, rotation 0, and requested ten-second windows. VSync was reported as 0 in each run. The user specifically confirmed that the first, windowed run looked the most fluid and behaved like a mirror, despite the smaller image. No calibrated scene-to-display latency measurement was performed.
+
+| Measurement | OpenGL windowed | OpenGL fullscreen | OpenGL ES 2 fullscreen |
+|---|---:|---:|---:|
+| Initial / final output | 450×800 / 450×800 | 450×800 / 900×1600 | 450×800 / 900×1600 |
+| Acquired / presented | 148 / 148 | 109 / 109 | 105 / 105 |
+| Elapsed (s) | 10.009 | 10.085 | 10.063 |
+| Acquisition FPS (first-last) | 15.00 | 11.12 | 10.73 |
+| Presentation FPS (first-last) | 15.01 | 10.91 | 10.54 |
+| Mean presented FPS (whole window) | 14.79 | 10.81 | 10.43 |
+| First presentation delay (ms) | 216.3 | 186.3 | 194.3 |
+| Mean conversion (ms) | 5.77 | 6.18 | 6.19 |
+| Mean texture upload (ms) | 2.98 | 2.61 | 3.11 |
+| Mean draw + present (ms) | 1.67 | 81.31 | 84.14 |
+| Mean draw submission (ms) | 0.23 | 0.22 | 0.23 |
+| Mean SDL_RenderPresent call (ms) | 1.44 | 81.08 | 83.91 |
+| Relative capture delay, end / max (ms) | 2.0 / 6.7 | 449.1 / 860.3 | 493.1 / 903.9 |
+| Process CPU (% of one core) | 16.92 | 11.44 | 11.62 |
+| Process peak RSS (MiB) | 98.84 | 98.86 | 96.95 |
+
+All runs reached the requested duration and negotiated the exact requested mode. At 450×800 windowed, the tested Python/SDL3 pipeline reached nominal 15 FPS delivery, with very small relative capture-delay changes and positive subjective mirror behavior. At fullscreen 900×1600 (four times the output pixels), the OpenGL `SDL_RenderPresent` call took about 56.3 times longer while mean draw submission, conversion and upload changed only slightly. OpenGL ES 2 fullscreen did not improve measured throughput or presentation time. These observations localize the observed wall-time bottleneck to graphics presentation under tested fullscreen Wayland conditions; resolution, fullscreen/compositor behavior, driver and GPU effects have not been isolated individually. Draw calls may be batched until presentation, so API timings are not separate GPU execution timings. The measured relative capture-delay values are changes from the first acquisition, not total optical latency or a queue size. Process CPU does not represent system or GPU utilization. The results do not prove optimal camera settings, hardware acceleration, or compatibility with Zero 2 W.
+
+Next: keep camera 0/format 98, cover, 15 FPS and ten-second duration; compare direct SDL3 KMSDRM with Wayland fullscreen while maintaining the same logical output size via rotation 90° on the previously observed 1600×900 physical KMSDRM output. Verify the actual output/renderer, perceived mirror behavior, split stage timings, available system memory, and desktop restoration. Schedule a recovery timer before stopping the display manager using the previously verified SDL2 recovery procedure. SDL3 driver availability and behavior are not presumed from SDL2. The [KMSDRM preview procedure](../examples/08-sdl3-mirror/README.md#kmsdrm-comparison-with-desktop-recovery) records the planned test. No code, boot configuration, renderer policy or camera contract changes were made for this evidence update.
+
+
+##### First SDL3 KMSDRM mirror preview — mode change observed (2026-12-15)
+
+User-provided result: physical Pi 3B+, C920 camera 0 / format 98 (640×480 YUY2, 15 FPS), Python 3.13.5, SDL 3.2.10, SDL_image 3.2.4, native V4L2, KMSDRM/OpenGL, VSync 0, fullscreen cover, rotation 90°, requested ten-second window. Exact camera mode negotiated. The user reported excellent visual fluidity and generally correct mirror presentation, with slight vertical distortion. Desktop restoration and system-memory results were not supplied for this specific test.
+
+| Measurement | Wayland/OpenGL fullscreen | KMSDRM/OpenGL fullscreen |
+|---|---:|---:|
+| Initial output | 450×800 | 1600×900 |
+| Final renderer output | 900×1600 | 1280×960 |
+| Logical final output after rotation | 900×1600 | 960×1280 |
+| Acquired / presented | 109 / 109 | 148 / 148 |
+| Elapsed (s) | 10.085 | 10.005 |
+| Acquisition FPS (first-last) | 11.12 | 15.00 |
+| Presentation FPS (first-last) | 10.91 | 15.10 |
+| Mean presented FPS (whole window) | 10.81 | 14.79 |
+| First presentation delay (ms) | 186.3 | 247.9 |
+| Mean conversion (ms) | 6.18 | 8.43 |
+| Mean texture upload (ms) | 2.61 | 3.15 |
+| Mean draw + present (ms) | 81.31 | 2.46 |
+| Mean draw submission (ms) | 0.22 | 0.31 |
+| Mean SDL_RenderPresent call (ms) | 81.08 | 2.15 |
+| Relative capture delay, end / max (ms) | 449.1 / 860.3 | 0.7 / 14.8 |
+| Process CPU (% of one core) | 11.44 | 21.36 |
+| Process peak RSS (MiB) | 98.86 | 98.32 |
+
+The initial direct SDL3 mirror run completed at nominal 15 FPS and reduced presentation-call wall time by 97.3% compared with the measured Wayland fullscreen run. However, the renderer output changed from 1600×900 to 1280×960 during the KMSDRM run; the resulting logical portrait aspect ratio is 3:4 instead of 9:16. This makes the comparison non-equivalent (about 14.7% fewer output pixels, different aspect ratio and rotation). The result establishes direct preview feasibility and supports the dedicated-profile direction; it does not isolate the compositor-only cause, certify the native display output, quantify optical latency or validate HD/30 FPS. Monitor scaling of a mismatched aspect ratio could explain the reported vertical distortion, but the actual active HDMI timing and monitor scaling were not independently measured in this run.
+
+SDL [3.4.22 release notes](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22) identify a fix for using the current mode in fullscreen desktop windows on KMSDRM ([upstream change](https://discourse.libsdl.org/t/sdl-use-the-current-video-mode-for-fullscreen-desktop-windows-on-kmsdrm/70128)). This is consistent with the observed older SDL 3.2.10 behavior, not proof of the exact cause. Related Raspberry Pi [aspect-ratio discussion](https://forums.raspberrypi.com/viewtopic.php?t=382150) describes display distortion due to mismatched output aspect ratio. No SDL upgrade, firmware settings or forced system HDMI mode is currently required.
+
+The standalone preview was updated only for fullscreen KMSDRM to query SDL's current primary display mode before creating the window, select an advertised fullscreen mode with exactly the same width and height, create the initial window at those dimensions and set the explicit mode before entering fullscreen. A different-size closest match fails instead of silently selecting it. Final logs compare the SDL-reported current display mode and renderer output against the original dimensions (`native_output_match`); a mismatch returns failure for a completed run. This check does not establish the monitor's factory native timing, physical scaling or refresh equivalence. Wayland/windowed behavior and production gallery remain unchanged. Reference: [current display mode](https://wiki.libsdl.org/SDL3/SDL_GetCurrentDisplayMode), [closest fullscreen mode](https://wiki.libsdl.org/SDL3/SDL_GetClosestFullscreenDisplayMode), [fullscreen mode](https://wiki.libsdl.org/SDL3/SDL_SetWindowFullscreenMode) and [window sync](https://wiki.libsdl.org/SDL3/SDL_SyncWindow), all SDL 3.2 APIs.
+
+Verification: 21 simulated preview tests passed on macOS Python 3.13.7 and 3.9.6 (six additional mode selection/cleanup/verification tests); the 179 production tests and native synthetic mirror test passed. Real SDL3 KMSDRM mode preservation cannot be verified on Mac. Next repeat exactly mode 98 using the updated preview with the verified desktop recovery timer; expect original/requested/final mode and output to match 1600×900 if that is the original current mode. Confirm physical orientation, no visible distortion, perceived fluidity and return to desktop. If this passes, test 720p MJPG 15/30 FPS (modes 22/19) without changing the graphics configuration; compare performance before choosing a production mirror profile.
+
+##### SDL3 KMSDRM mirror preview — original mode preserved (2026-12-15)
+
+User-provided physical Pi 3B+/C920 retest with the explicit fullscreen mode workaround: Python 3.13.5, SDL 3.2.10, SDL_image 3.2.4, V4L2, KMSDRM/OpenGL, VSync 0, camera 0 / format 98 (640×480 YUY2, 15 FPS), fullscreen cover, rotation 90°, ten-second duration. Original and requested display mode were both 1600×900 at 59.97 Hz; the final SDL display mode and renderer output remained 1600×900, with `native_output_match=true`. Logical portrait output is 900×1600, matching the previous fullscreen Wayland test in pixel count and logical aspect ratio. The exact requested camera mode was negotiated.
+
+| Measurement | Wayland/OpenGL fullscreen | KMSDRM before fix | KMSDRM after fix |
+|---|---:|---:|---:|
+| Final renderer output | 900×1600 | 1280×960 | 1600×900 |
+| Logical final output | 900×1600 | 960×1280 | 900×1600 |
+| Acquired / presented | 109 / 109 | 148 / 148 | 148 / 148 |
+| Elapsed (s) | 10.085 | 10.005 | 10.014 |
+| Acquisition FPS (first-last) | 11.12 | 15.00 | 15.01 |
+| Presentation FPS (first-last) | 10.91 | 15.10 | 15.04 |
+| Mean presented FPS (whole window) | 10.81 | 14.79 | 14.78 |
+| First presentation delay (ms) | 186.3 | 247.9 | 242.6 |
+| Mean conversion (ms) | 6.18 | 8.43 | 8.47 |
+| Mean texture upload (ms) | 2.61 | 3.15 | 3.25 |
+| Mean draw + present (ms) | 81.31 | 2.46 | 2.23 |
+| Mean draw submission (ms) | 0.22 | 0.31 | 0.31 |
+| Mean SDL_RenderPresent call (ms) | 81.08 | 2.15 | 1.92 |
+| Relative capture delay, end / max (ms) | 449.1 / 860.3 | 0.7 / 14.8 | -0.4 / 5.0 |
+| Process CPU (% of one core) | 11.44 | 21.36 | 21.43 |
+| Process peak RSS (MiB) | 98.86 | 98.32 | 98.61 |
+
+The corrected run completed at nominal 15 FPS with consistent application acquisition/presentation counts and the expected SDL output dimensions. The mean presentation-call wall time was 42.2 times lower than the fullscreen Wayland result (97.6% reduction), while the logical output pixel count and camera profile matched. Rotation and graphics backend are still different, so the comparison does not isolate the compositor alone. The 5.0 ms maximum relative delay change is not optical latency; acquisition/presentation counts do not certify physical monitor delivery or camera-internal losses. Peak RSS increased by 0.29 MiB versus the initial direct run. The logs verify original-mode preservation in SDL, not the monitor's factory timing or visual proportions. The user has not yet reported visual distortion, subjective fluidity or desktop restoration for this corrected run; system memory and swap were not supplied. No production changes were made.
+
+Next, confirm the corrected run's physical proportions, smoothness and desktop restoration. Compare C920 mode 22 (1280×720 MJPG 15 FPS) and mode 19 (1280×720 MJPG 30 FPS) using the same direct OpenGL backend, original-mode verification, rotation 90°, cover fit and ten-second windows, with the previously verified desktop recovery procedure. Recheck discovery indices if the camera reconnects. Record the actual negotiated mode, presentation FPS, conversion/upload/presentation wall time, relative delay, CPU/RSS and visual quality. The 30 FPS capture-only result was 27.26 FPS, so compare against measured delivery as well as its nominal rate. These are short feasibility tests, not selection of a production default or confirmation of inexpensive webcam / Zero 2 W support.
+
+##### SDL3 KMSDRM mirror preview — HD profile comparison (2026-12-15)
+
+User-provided physical Pi 3B+/C920 results: Python 3.13.5, SDL 3.2.10, SDL_image 3.2.4, V4L2, KMSDRM/OpenGL, VSync 0, fullscreen cover and rotation 90°, ten-second windows. Camera 0, format 22 (1280×720 MJPG 15 FPS) and format 19 (1280×720 MJPG 30 FPS) both negotiated the exact advertised mode and returned MJPG surfaces. Original/requested/final SDL display modes were 1600×900 at 59.97 Hz; final renderer output was 1600×900 and `native_output_match=true` for both runs. Logical output was 900×1600, matching the corrected mode-98 reference. Both completed their requested duration.
+
+| Measurement | Mode 98: 640×480 YUY2 15 FPS (reference) | Mode 22: 1280×720 MJPG 15 FPS | Mode 19: 1280×720 MJPG 30 FPS |
+|---|---:|---:|---:|
+| Acquired / presented | 148 / 148 | 147 / 147 | 218 / 218 |
+| Elapsed (s) | 10.014 | 10.000 | 10.025 |
+| Acquisition FPS (first-last) | 15.01 | 15.00 | 22.04 |
+| Presentation FPS (first-last) | 15.04 | 15.08 | 22.13 |
+| Mean presented FPS (whole window) | 14.78 | 14.70 | 21.75 |
+| First presentation delay (ms) | 242.6 | 308.7 | 220.2 |
+| Mean conversion (ms) | 8.47 | 28.98 | 29.32 |
+| Mean texture upload (ms) | 3.25 | 12.21 | 12.19 |
+| Mean draw + present (ms) | 2.23 | 1.85 | 1.02 |
+| Mean draw submission (ms) | 0.31 | 0.23 | 0.23 |
+| Mean SDL_RenderPresent call (ms) | 1.92 | 1.61 | 0.78 |
+| Sum of three mean pipeline stage durations (ms) | 13.95 | 43.04 | 42.53 |
+| Relative capture delay, end / max (ms) | -0.4 / 5.0 | -1.1 / 25.4 | 274.7 / 287.8 |
+| Process CPU (% of one core) | 21.43 | 63.21 | 93.14 |
+| Process peak RSS (MiB) | 98.61 | 113.41 | 113.48 |
+
+The two HD runs use identical capture dimensions and encoding; the requested rate differs. At 15 FPS HD, the pipeline delivered approximately the negotiated rate without material growth of relative capture-delay at the end of the run. It used 2.95 times the process CPU and 14.80 MiB more peak RSS than the corrected VGA/YUY2 reference; resolution and encoding differ in that comparison. At 30 FPS HD, the measured application presentation rate (22.13 FPS first-to-last) was below both nominal 30 FPS and the previous separate capture-only delivery rate (27.26 FPS). Conversion (including MJPG decode and RGBA normalization) and texture upload together averaged 41.51 ms at 30 FPS, exceeding the nominal 33.33 ms frame interval even before drawing/presentation. Unlike the fullscreen Wayland results, SDL_RenderPresent wall time is small in all three direct-mode runs. Relative capture-delay increased by 274.7 ms over the HD/30 FPS run, suggesting an accumulating delay relative to its first acquisition, not a measured physical end-to-end latency or absolute queue age. Consistent application frame counts cannot establish absence of upstream frame drops. Process CPU is expressed relative to one core, not total system CPU/GPU load. Short runs do not establish thermal, memory or long-term stability, and no system available-memory/swap measurements were supplied.
+
+Recommendation for review, not an approved default or production requirement: a low-resource candidate of 640×480 YUY2 at 15 FPS and an HD candidate of 1280×720 MJPG at 15 FPS where the device advertises these settings. A 30 FPS HD candidate is not recommended with this baseline pipeline on the tested Pi. Select by actual camera capabilities, not C920-specific indices or board identity. Retain proportion-preserving presentation; cover intentionally crops landscape source content on portrait output. No claim of a visual-quality improvement or absence of distortion is made from log data alone. User confirmation of physical proportions, subjective smoothness/quality and desktop restoration for the corrected and HD runs remains pending, along with physical Mac camera, inexpensive webcam, Zero 2 W and long-term/integrated operation testing.
+
+Follow-up user observation: the vertical distortion is no longer visible and the image looks correct after the explicit display-mode fix. No substantial visual quality difference between the tested VGA and HD profiles was apparent during these short previews; the user noted that a longer, more detailed comparison may reveal differences. This confirms the corrected visual proportions qualitatively, not optical latency, identical image quality, or sustained performance. The low-resource VGA/15 FPS profile is recommended for initial use, with HD/15 FPS retained as a configurable candidate. Desktop restoration for the corrected/HD runs has not been explicitly confirmed.
+
+Next proposed task: T06.3, SDL3 gallery renderer parity and comparison against the established SDL2 baseline. Keep production SDL2 as the baseline until the new renderer passes existing gallery acceptance criteria and target tests. Do not finalize the Capture frame contract, change camera defaults, adopt a latest-frame policy, or optimize the MJPG/YUV path before reviewing requirements and measured results. No production implementation changes were made.
+
+#### T06.3 — SDL3 gallery adapter implementation and local validation (2026-12-15)
+
+Implemented the opt-in SDL3 gallery renderer using the existing Renderer contract and pure geometry, a lazy ctypes binding module targeting SDL/SDL_image 3.2, the shared SDL_image diagnostic classifier, and `--renderer sdl3` in the composition root and benchmark tool. SDL2 remains the default; its image-error classifier was extracted without changing its classification rules. No camera, capture contract, proximity detector, third-party Python package, or system configuration change. The SDL3 adapter uses renderer properties for texture limits, proportional surface scaling with alpha preservation, exact current-size fullscreen mode selection on KMSDRM, SDL3 boolean error checks, and event-driven redraw and cleanup. The original SDL2 benchmark remains the comparison reference.
+
+Local Mac ARM64 results (SDL 3.4.22 / SDL_image 3.4.10):
+
+- 201 unit tests passed on Python 3.13.7 and 3.9.6 (22 additional renderer/composition tests); 11 benchmark tests, 5 SDL3 camera-probe simulation tests and 21 mirror-preview simulation tests also passed on Python 3.13.7.
+- The new [native gallery smoke test](../examples/09-sdl3-gallery/README.md) passed under both Python environments with SDL dummy/software. Actual pixels were sampled before presentation: cover/contain/auto, JPEG/PNG, invalid/missing-image preservation, black, transparent PNG scaled from 128×128 to forced 32×32, Escape and rotated 90°/270° quadrants. Software renderer reported zero texture limit; the reduced limit was injected only by the test. No physical screen or camera was used.
+- Integrated `python -m art_mirror --renderer sdl3 --windowed` under dummy/software with a temporary 0.5-second sequential/auto config presented six alternating fixture images in three seconds, no error logs, and returned 130 on SIGINT. Native Cocoa attempt in the managed Mac execution environment terminated with SIGABRT (-6) during `SDL_InitSubSystem`: the crash stack shows Cocoa_RegisterApp / NSApplication initialization / RegisterApplication before window creation. An isolated SDL3 video-init probe reproduced the abort. No visible Cocoa success is claimed; run the gallery from the user's normal desktop Terminal where previous SDL examples worked.
+
+Commands:
+
+```bash
+PYTHONPATH=src python3.13 -m unittest discover -s tests -q
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -q
+PYTHONPATH=src python3.13 examples/09-sdl3-gallery/verify_renderer.py
+PYTHONPATH=src .venv/bin/python examples/09-sdl3-gallery/verify_renderer.py
+PYTHONPATH=src python3.13 -m unittest discover -s examples/04-gallery-benchmark -q
+PYTHONPATH=src python3.13 -m unittest discover -s examples/07-sdl3-environment -q
+PYTHONPATH=src python3.13 -m unittest discover -s examples/08-sdl3-mirror -q
+```
+
+Next: run the native smoke test on the actual Pi SDL 3.2.10 / SDL_image 3.2.4 runtime, visually inspect the integrated gallery under Wayland and KMSDRM, and compare equivalent 150-second/2-second-interval benchmark runs, including the existing oversized JPEG, fit modes, clean exit and desktop restoration. Use the separately documented recovery procedure with sufficient timer duration before stopping the desktop. Physical Cocoa/Pi execution, acceleration, resource usage and parity are not established by dummy testing. T06.3 remains open; adoption of SDL3 as the default is conditional on review and target evidence.
+
+##### SDL3 Wayland startup size (2026-12-15)
+
+The user reported a visible small image during approximately the first second of the integrated SDL3 gallery startup on Raspberry Pi/Wayland, followed by fullscreen output. This confirms visible gallery startup but not all gallery acceptance criteria. No new SDL logs or measurements were supplied. The adapter previously requested the 450×800 development-window dimensions even when creating a Wayland fullscreen window. Asynchronous fullscreen configuration is a plausible explanation, consistent with the earlier preview's initial 450×800 versus final 900×1600 output, but the exact cause of this visual transition has not been established.
+
+The SDL3 Wayland fullscreen path now queries the primary display's desktop bounds using SDL_GetDisplayBounds (logical window coordinates), requests those dimensions at SDL_CreateWindow with fullscreen already set, and retains SDL_SyncWindow before renderer creation. Actual draw geometry still uses SDL_GetRenderOutputSize; the desktop bounds are not assumed to be physical pixels. Invalid/failed bounds queries return a diagnostic instead of using the development window in fullscreen. No new sleep, display mode change, camera operation, SDL2 change, KMSDRM change or windowed behavior change. See [SDL_GetDisplayBounds](https://wiki.libsdl.org/SDL3/SDL_GetDisplayBounds), [window size versus pixels](https://wiki.libsdl.org/SDL3/SDL_GetWindowSize), and [SDL Wayland fullscreen synchronization discussion](https://github.com/libsdl-org/SDL/issues/11399).
+
+Five additional simulated tests cover the requested fullscreen dimensions, ordering of synchronization and renderer creation, logical/physical size distinction, unchanged windowed behavior, and invalid/query-failure handling. All 206 unit tests passed on Mac Python 3.13.7 and 3.9.6; the native SDL3 3.4.22 dummy/software gallery smoke test passed on Python 3.13.7. Physical retest passed on the user’s Pi 3B+ (2026-12-15 19:05:47 local time): SDL 3.2.10, SDL_image 3.2.4, Wayland/OpenGL, ten candidates, 30-second sequential playback, cover, crop limit 40%, rotation 0. The log reported `Wayland fullscreen requested_window=900x1600 (desktop bounds)`, actual renderer output 900×1600 and maximum texture dimensions 2048×2048. Renderer initialization and first artwork presentation were logged in the same wall-clock second; the user visually confirmed correct startup without the previous small-image transition. No precise startup latency is inferred from second-resolution logs. This verifies the reported startup issue on this configuration; multiple cold starts, complete collection playback, texture-limit resizing, shutdown and comparable resource benchmarks remain to be verified. Next, run the 150-second, two-second interval accelerated gallery benchmark with `--renderer sdl3`, matching the prior Wayland SDL2 collection and settings.
+
+##### SDL3 accelerated Wayland gallery benchmark (2026-12-15)
+
+User-provided Raspberry Pi 3B+ ARM64 benchmark: Python 3.13.5, kernel 6.18.65+rpt-rpi-v8, SDL 3.2.10 / SDL_image 3.2.4, Wayland/OpenGL, 900×1600 output, rotation 0, cover fit, 40% auto-crop limit (inactive), 2048×2048 maximum texture, sequential order, two-second interval, one-second sampling. Both runs below use the same requested duration/configuration and reported output/renderer; the SDL2 reference is the earlier T04.4 accelerated Wayland run. System memory and swap differed before launch, so the two runs are not identical system-load controls.
+
+| Measurement | SDL2 baseline | SDL3 candidate |
+|---|---:|---:|
+| Elapsed time (s) | 150.002 | 150.002 |
+| Samples | 151 | 151 |
+| Presentations / changes | 69 / 68 | 69 / 68 |
+| Required changes | 50 | 50 |
+| Consecutive repeats / invalid images / error logs | 0 / 0 / 0 | 0 / 0 / 0 |
+| CPU, mean (% of one core) | 6.827 | 8.080 |
+| CPU, windows with presentations | 11.915 | 14.055 |
+| CPU, windows without presentations | 2.513 | 2.969 |
+| RSS first presentation sample / last (MiB) | 96.10 / 113.20 | 92.77 / 110.25 |
+| Sampled RSS range (MiB) | 96.03–125.06 | 92.77–147.19 |
+| Sampled peak RSS (MiB) | 130.63 | 147.19 |
+| System available RAM before / minimum / after (MiB) | 594.45 / 464.77 / 512.10 | 643.27 / 502.02 / 588.76 |
+| System swap before / maximum / after (MiB) | 0 / 0 / 0 | 18.63 / 18.63 / 18.63 |
+| Shutdown | SIGINT; exit 130 | SIGINT; exit 130 |
+| Run criteria met | true | true |
+
+SDL3 passed the accelerated Wayland run criteria with identical presentation/change counts and zero reported errors or invalid images. Mean process CPU increased by 1.253 percentage points of one logical core (18.4% relative to the SDL2 result); sampled peak RSS increased by 16.56 MiB (12.7%), although first-presentation and last RSS were lower by 3.33 and 2.95 MiB respectively. These sampled peak and endpoint values do not establish the cause of the difference or long-term memory behavior. Available system memory was higher by 48.82 MiB before launch and 37.25 MiB at the minimum reading; these system-wide values do not establish lower SDL3 memory usage. System swap was already 18.63 MiB before the SDL3 process launched and did not increase in the sampled run. Do not claim zero swap or infer process-specific swap from these data. Workload included accelerated transitions, so CPU windows without logged presentations are not exact idle measurements. The report does not certify physical appearance of each image, the specific oversized-image resize log, desktop restoration, complete cycle ordering, thermal behavior, or Zero 2 W support.
+
+Next: compare SDL3 KMSDRM at 1600×900 physical output, rotation 90°, equivalent two-second/150-second workload with the previous SDL2 KMSDRM reference (69 changes, 8.847% one-core CPU, 130.39 MiB sampled peak RSS). Use the verified desktop recovery procedure with a timer of at least five minutes, explicitly restore the desktop and confirm its appearance. Run a normal-interval stability benchmark after accelerated comparison. Assess the specific oversized artwork and actual visual output separately; no production code or default renderer changes were made.
+
+##### SDL3 accelerated KMSDRM gallery benchmark (reported 2026-12-16)
+
+User-provided Raspberry Pi 3B+ ARM64 result: Python 3.13.5, kernel 6.18.65+rpt-rpi-v8, SDL 3.2.10 / SDL_image 3.2.4, KMSDRM/OpenGL, 1600×900 physical renderer output, rotation 90° (900×1600 logical portrait), 2048×2048 texture limit, sequential order, cover fit, inactive 40% auto-crop limit, two-second interval, one-second samples. Compared with the preceding accelerated SDL2 KMSDRM and SDL3 Wayland runs:
+
+| Measurement | SDL2 KMSDRM | SDL3 KMSDRM |
+|---|---:|---:|
+| Elapsed time (s) | 150.002 | 150.002 |
+| Samples | 151 | 151 |
+| Presentations / changes | 70 / 69 | 69 / 68 |
+| Required changes | 50 | 50 |
+| Consecutive repeats / invalid images / error logs | 0 / 0 / 0 | 0 / 0 / 0 |
+| CPU, mean (% of one core) | 8.847 | 10.340 |
+| CPU, windows with presentations | 13.553 | 14.376 |
+| CPU, windows without presentations | 4.710 | 6.921 |
+| RSS first presentation sample / last (MiB) | 95.84 / 113.17 | 92.47 / 109.61 |
+| Sampled RSS range (MiB) | 95.84–124.99 | 92.44–135.11 |
+| Sampled peak RSS (MiB) | 130.39 | 146.48 |
+| System available RAM before / minimum / after (MiB) | 693.97 / 558.00 / 624.75 | 677.17 / 539.87 / 600.20 |
+| System swap before / maximum / after (MiB) | 0 / 0 / 0 | 0 / 0 / 0 |
+| Shutdown | SIGINT; exit 130 | SIGINT; exit 130 |
+| Run criteria met | true | true |
+
+SDL3 passed the accelerated KMSDRM criteria and reported the expected output without errors. Relative to SDL2 KMSDRM, mean CPU increased by 1.493 percentage points of one core and sampled peak RSS by 16.09 MiB; first and last RSS decreased by 3.37 and 3.56 MiB. Compared with SDL3 Wayland, direct KMSDRM used 2.260 percentage points more process CPU, had a 0.71 MiB smaller sampled peak RSS, and had 37.85 MiB more minimum available system memory. System swap was zero throughout this direct run; the Wayland run had 18.63 MiB of pre-existing system swap that remained unchanged. Background memory states differ; these observations do not isolate the cause of peak allocation, CPU cost or system memory deltas. Sampling windows without a logged presentation are not exact idle measurements. The log alone cannot establish physical appearance, complete cycle order, particular texture resize, actual desktop restoration, long-term stability or compatibility with Zero 2 W.
+
+The normal-interval run was proposed next; its result is recorded below. Visual proportions, desktop restoration and specific oversized-image verification are separate from the benchmark summary.
+
+##### SDL3 normal-interval KMSDRM gallery benchmark (reported 2026-12-16)
+
+User-reported Raspberry Pi 3B+ ARM64 result: Python 3.13.5, kernel 6.18.65+rpt-rpi-v8, SDL 3.2.10 / SDL_image 3.2.4, KMSDRM/OpenGL, physical output 1600×900, rotation 90° (900×1600 logical portrait), 2048×2048 texture limit, sequential order, cover fit, inactive 40% auto-crop limit, 30-second interval, one-second samples. Requested duration 1800 seconds. No minimum changes explicitly configured (required_changes=0).
+
+| Measurement | SDL3 KMSDRM accelerated (2 s) | SDL3 KMSDRM normal (30 s) |
+|---|---:|---:|
+| Elapsed time (s) | 150.002 | 1800.003 |
+| Samples | 151 | 1796 |
+| Presentations / changes | 69 / 68 | 60 / 59 |
+| Consecutive repeats / invalid images / error logs | 0 / 0 / 0 | 0 / 0 / 0 |
+| CPU, mean (% of one core) | 10.340 | 3.899 |
+| CPU, presentation windows | 14.376 | 19.295 |
+| CPU, non-presentation windows | 6.921 | 3.367 |
+| RSS first presentation sample / last (MiB) | 92.47 / 109.61 | 92.02 / 109.33 |
+| Sampled RSS range (MiB) | 92.44–135.11 | 92.02–124.00 |
+| Sampled peak RSS (MiB) | 146.48 | 146.24 |
+| System available RAM before / minimum / after (MiB) | 677.17 / 539.87 / 600.20 | 648.39 / 556.29 / 642.93 |
+| System swap before / maximum / after (MiB) | 0 / 0 / 0 | 0 / 0 / 0 |
+| Shutdown | SIGINT; exit 130 | SIGINT; exit 130 |
+| Run criteria met | true | true |
+
+The normal-interval run completed the requested duration and observed 60 presentations (59 changes), exceeding 50 changes even though no explicit minimum was configured. Mean process CPU was 6.441 percentage points lower than the accelerated SDL3 KMSDRM workload; the change interval differs, so this is not a renderer optimization measurement. Sampled peak RSS was 0.24 MiB lower, final RSS increased by 17.31 MiB versus the first presentation sample, and system available memory decreased by 5.46 MiB from start to finish. No swap was used. These aggregate figures are consistent with bounded resource use over this run but do not establish absence of a memory leak; a sample time series or longer tests are needed to assess trends. Non-presentation sampling windows are not exact idle measurements.
+
+For context, the earlier 30-minute SDL2 Wayland benchmark recorded 59 changes, 0.642% one-core mean CPU, 0.167% non-presentation CPU, 130.78 MiB sampled peak RSS and 488.94 MiB minimum system available RAM, with zero swap. The SDL3 KMSDRM result differs by +3.257 percentage points mean CPU, +15.46 MiB peak RSS and +67.35 MiB minimum available system RAM. This is not an equivalent-backend SDL version comparison; the display stack and background system memory differ. Do not attribute the deltas solely to SDL3.
+
+Normal-interval SDL3 KMSDRM resource/functional benchmark complete. The user additionally confirmed that all images displayed correctly during the 30-minute run. Desktop restoration for the SDL3 run, full Mac/Pi parity, detailed image validation, physical Zero 2 W testing and the final SDL3 production migration decision remain pending. No code/default change is implied by the benchmark.
+
+#### T06.1 — Capture contract implementation (2026-12-16)
+
+The user approved the backend-independent capture design. Added `src/art_mirror/capture.py` with a Capture Protocol, CaptureError, PixelFormat.RGBA32, and a frozen VideoFrame enforcing positive integer dimensions, valid RGBA32 pitch and exact buffer length, immutable bytes, and a nonnegative integer monotonic acquisition timestamp. Frame representation omits pixel data. The class retains an already-owned bytes object rather than copying it again; it does not perform native acquisition or enforce the concrete adapter lifecycle.
+
+Added `tests/test_capture.py`: fourteen frame tests for tightly packed/padded frames, invalid input, immutable ownership, source mutation and safe representation, and six test-double examples of documented lifecycle/no-frame/failure/shutdown behavior. These tests contain no native camera or SDL calls. All 20 new tests and the complete 226-test suite (including the 206 existing tests) passed on Mac Python 3.13.7; the full suite also passed on Python 3.9.6.
+
+```bash
+PYTHONPATH=src python3.13 -m unittest discover -s tests -p test_capture.py -v
+PYTHONPATH=src python3.13 -m unittest discover -s tests -q
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -q
+```
+
+No actual capture adapter, device/profile negotiation, event routing, camera permission/disconnection, native buffer copying, camera throughput or integrated video behavior has been verified by this task. No change to the gallery renderer, configuration, CLI, Raspberry Pi, or ongoing benchmark. Next: review the isolated SDL3Capture adapter and measure real owned-buffer acquisition on the target, separately from gallery operation.
+
+#### T06.5a — Camera mode selection (2026-12-16)
+
+The user approved HD-first automatic selection with lower-resolution fallback and requested future manual selection of supported resolutions from interactive mirror settings. Added `src/art_mirror/captures/profiles.py` and `tests/test_camera_profiles.py`. Automatic ranking prefers native 1280×720 at 15 FPS (MJPG then YUY2), then 640×480 at 15 FPS (YUY2 then MJPG), then other eligible modes. The lightweight profile limits dimensions to 640×480. Both accept 10–15 FPS and a minimum of 320×180, exclude untested encodings, preserve the original mode/color space and rational rate, and reject empty or unsupported capability sets. Other valid modes rank by rate, area, encoding priority and stable tie-breaks. A device exposing only 30 FPS is not yet supported under this policy. The rank operation returns all eligible modes without mutating the advertised input, providing a reusable basis for future manual selection.
+
+Nineteen new unit tests passed, including deterministic ranking over permutations. The full 245-test suite passed on Mac Python 3.13.7 and 3.9.6:
+
+```bash
+PYTHONPATH=src python3.13 -m unittest discover -s tests -p test_camera_profiles.py -v
+PYTHONPATH=src python3.13 -m unittest discover -s tests -q
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -q
+```
+
+No native SDL discovery or opening, actual camera compatibility, frame delivery, switching behavior, GUI or application configuration was tested or implemented. The profile logic has not changed the running gallery or Raspberry Pi benchmark. The future manual settings requirement is recorded separately as T18.
+
+#### T06.5b — Standalone SDL3Capture implementation (2026-12-16)
+
+Added native camera bindings, adapter lifecycle, selected/effective native-mode checks, device-specific removal/permission handling, nonblocking acquisition, MJPG decoding, YUY2 conversion, RGBA32 owned copy and resource cleanup. SDL3 common loading/ABI helpers extracted from the gallery renderer without changing its behavior. Standalone capture drains only camera events; an integrated renderer must route those centrally. No automatic retry of a lower mode after an actual open failure yet; auto fallback selects among advertised eligible modes before opening. Unknown encodings and 30-FPS-only cameras remain outside the initial policy.
+
+Twenty-six additional mocked tests passed (271 total) with Mac Python 3.13.7 and 3.9.6, including native discovery list cleanup, exact selected mode, permission denial/timeout/interruption, profile mismatch, no frame vs SDL error, owned/padded RGBA32 copy, lock/unlock, decode/conversion/copy error release, selected-device removal and unrelated removal. The native synthetic conversion diagnostic also passed on both Python versions with SDL 3.4.22 / SDL_image 3.4.10: YUY2 320x240 pitch 1280 and synthetic JPEG 1600x900 pitch 6400; pixel checks passed after source release/overwrite. JPEG size is a conversion-only fixture, not a supported capture profile. Native SDL3 gallery dummy/software smoke tests passed on both versions after the shared helper extraction.
+
+```bash
+PYTHONPATH=src python3.13 -m unittest discover -s tests -q
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -q
+PYTHONPATH=src python3.13 examples/10-sdl3-capture/verify_capture.py --self-test
+PYTHONPATH=src .venv/bin/python examples/10-sdl3-capture/verify_capture.py --self-test
+PYTHONPATH=src python3.13 examples/09-sdl3-gallery/verify_renderer.py
+PYTHONPATH=src .venv/bin/python examples/09-sdl3-gallery/verify_renderer.py
+```
+
+No physical camera was opened in these Mac tests. The adapter's live negotiation, permission behavior, disconnect events, throughput and native-copy cost on actual Mac/Pi hardware remain pending. Next: execute the [standalone diagnostic](../examples/10-sdl3-capture/README.md) for both profiles after the running gallery benchmark, then verify interruption and disconnect separately. No changes to gallery CLI, default renderer, target device, or installed dependencies.
+
+##### Initial physical SDL3Capture negotiation (reported 2026-12-17)
+
+The user ran both 30-second camera diagnostics on the Pi with the C920 and V4L2, without a renderer. Auto selected and reported effective 1280×720 MJPG 15/1 FPS (colorspace 301991328); lightweight selected and reported effective 640×480 YUY2 15/1 FPS (colorspace 554697761). Both were manually interrupted when the user saw only the camera status light and no video; the diagnostic is intentionally capture-only. Both reported capture shutdown completed and interruption, but no completed acquisition metrics or exit status were supplied. The matching selected/effective modes and reported shutdown are confirmed; frame count, FPS, conversion/copy cost, CPU/RSS and unplug/recovery remain unverified.
+
+The diagnostic now prints the expected capture duration, first-frame metadata and a progress line approximately every five seconds, plus a partial summary on interruption if frames were acquired. This is a diagnostic-only change. Repeat both full runs without interrupting; no display window is expected.
+
+##### Physical SDL3Capture acquisition and owned-copy measurements (reported 2026-12-17)
+
+The user completed two 30-second acquisition-only runs on the Raspberry Pi 3B+ with the Logitech C920 and SDL3 V4L2, following the progress-message update. Selected and effective modes matched; first RGBA32 frames confirmed expected dimensions and tightly packed pitch. No renderer/window or image persistence was involved.
+
+| Metric | Auto | Lightweight |
+|---|---:|---:|
+| Effective mode | 1280×720 MJPG 15/1 | 640×480 YUY2 15/1 |
+| RGBA32 pitch (bytes) | 5120 | 2560 |
+| Elapsed (s) | 30.002 | 30.004 |
+| Frames | 446 | 447 |
+| Mean frames/s (includes startup) | 14.87 | 14.90 |
+| Delivery frames/s | 15.00 | 15.00 |
+| First-frame delay after initialization (ms) | 338.0 | 222.0 |
+| Mean conversion (ms) | 38.455 | 10.722 |
+| Mean owned copy (ms) | 8.806 | 4.170 |
+| Sum of mean conversion and copy (ms) | 47.261 | 14.892 |
+| Owned payload (MiB/s) | 52.26 | 17.46 |
+| CPU (% of one core) | 74.26 | 25.78 |
+| Peak process RSS (MiB) | 48.45 | 31.31 |
+| Completion reason | duration_reached | duration_reached |
+
+Auto explicitly reported capture shutdown completed; the supplied lightweight output ended mid-line after the completed summary, so the final shutdown message/exit status was not supplied for that run. Earlier interrupted runs reported shutdown for both profiles. Both completed acquisition measurements met the expected rate with no reported capture errors.
+
+At 15 FPS the nominal inter-frame budget is approximately 66.67 ms. The sum of measured mean conversion and copy occupies approximately 70.9% (HD) and 22.3% (VGA) of this interval. These stage means exclude renderer upload/presentation, event handling and other overhead; they do not guarantee an integrated frame rate. Copy is 8.806 ms HD and 4.170 ms VGA, roughly 18.6% and 28.0% of the two measured stages, respectively. CPU is expressed relative to one core, not total system utilization. Prior KMSDRM preview and capture-only tests used different workloads without the owned Python copy, so the CPU/RSS differences cannot be attributed solely to that copy. The results favor lightweight for constrained hardware while supporting HD-first auto on the tested camera; no runtime default or frame-contract change was made. Measure integrated rendering and latency before optimizing buffer ownership or revising profile policy.
+
+The selected-camera removal/reconnect and lightweight shutdown follow-up results are recorded below. Integrated capture/render without proximity is next. Mac live capture, low-cost webcam and Zero 2 W remain unverified.
+
+##### Physical selected-camera removal and reconnection (reported 2026-12-17)
+
+The user ran the lightweight profile on the Pi/C920 through V4L2, confirmed a first 640×480 RGBA32 frame (pitch 2560), and disconnected the USB webcam. The diagnostic reported `Capture shutdown completed.` and `Capture diagnostic failed: Selected camera disconnected`. This confirms recognition of physical removal and reported cleanup, not an independently observed numeric exit code.
+
+After reconnecting, a new process selected and negotiated the same native 640×480 YUY2 15 FPS mode and completed 30.002 s: 447 frames, mean 14.90 FPS, delivery 15.00 FPS, first-frame delay 243.7 ms, mean conversion 10.884 ms, mean owned copy 4.161 ms, owned payload 17.46 MiB/s, CPU 26.07% of one core and peak RSS 31.36 MiB. The final shutdown message was explicitly supplied. The repeat closely matches the first lightweight run (25.78% CPU, 31.31 MiB peak RSS, 4.170 ms mean copy).
+
+Standalone physical acquisition, removal recognition and recovery by restarting a fresh process passed for the tested Pi/C920. Automatic live reconnection, integrated gallery fallback, optical latency, Mac live capture and other cameras/boards remain unverified. Next: review a manual mirror-only capture/render integration and centralized SDL event ownership before implementing it. No production runtime changes were made.
+
+#### T06.6 — Manual mirror-only composition implementation (2026-12-17)
+
+Added VideoRenderer port, MirrorApplication and manual SDL3 example; extended SDL3Renderer with reusable streaming RGBA32 texture, pitch-aware upload, logical horizontal mirror, existing rotation/fit, texture replacement and camera event routing. SDL3Capture supports an injected event pump and exposes a diagnostic camera timestamp; standalone mode still uses selective event consumption. No gallery default/configuration change. No proximity, persistent images, automatic reconnect or gallery fallback implemented.
+
+Nineteen new test cases passed, with the complete 290-test suite on Mac Python 3.13.7 and 3.9.6: streaming reuse/replacement, padded pitch, texture failure/limits, gallery-after-video, reflection during redraw, camera/quit dispatch, injected event ownership, mirror loop termination/timeout/exception cleanup and relative camera timestamp metrics. Native SDL3 3.4.22 / SDL_image 3.4.10 dummy/software tests passed on both Mac Python versions: cover and contain at 0°, 90°, 270°, correct mirrored quadrant colors, padded rows, different second frame, persistent texture, black contain margins and native injected camera/Escape event routing. Existing native gallery and capture synthetic checks also passed on both versions.
+
+```bash
+PYTHONPATH=src python3.13 -m unittest discover -s tests -q
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -q
+PYTHONPATH=src python3.13 examples/11-sdl3-mirror/verify_mirror.py
+PYTHONPATH=src .venv/bin/python examples/11-sdl3-mirror/verify_mirror.py
+PYTHONPATH=src python3.13 examples/09-sdl3-gallery/verify_renderer.py
+PYTHONPATH=src .venv/bin/python examples/09-sdl3-gallery/verify_renderer.py
+PYTHONPATH=src python3.13 examples/10-sdl3-capture/verify_capture.py --self-test
+PYTHONPATH=src .venv/bin/python examples/10-sdl3-capture/verify_capture.py --self-test
+```
+
+Physical integrated capture/render, actual camera timestamp behavior, achieved FPS, visual latency, desktop restoration and removal handling remain unverified. The example reports stage wall times and relative delay, not optical latency. No native camera was opened in these Mac tests. Next: [manual mirror physical preview and direct-screen benchmarks](../examples/11-sdl3-mirror/README.md) on Pi and Mac; start lightweight before HD.
+
+##### Integrated lightweight KMSDRM mirror (reported 2026-12-17)
+
+The user ran `examples/11-sdl3-mirror/run_mirror.py --profile lightweight --fullscreen --rotation 90 --fit cover --duration 30` with KMSDRM/OpenGL and V4L2 on the Pi 3B+/C920. SDL 3.2.10 / SDL_image 3.2.4 reported original/requested physical display mode 1600×900 at 59.97 Hz and renderer output 1600×900, native_output_match=true. The effective camera mode matched the requested 640×480 YUY2 15/1 FPS, colorspace 554697761; first presented frame was RGBA32.
+
+| Metric | Integrated lightweight |
+|---|---:|
+| Completion reason | duration_reached |
+| Elapsed (s) | 30.001181 |
+| Frames submitted | 447 |
+| Mean presentation rate (FPS, includes startup) | 14.8994 |
+| First presented delay after initialization (ms) | 246.501 |
+| Mean capture/read (ms) | 13.612 |
+| Mean render/upload/draw/present (ms) | 5.350 |
+| Mean host acquisition to present-call return (ms) | 18.892 |
+| CPU (% of one core) | 30.445 |
+| Final relative capture-delay change (ms) | -0.408 |
+| Maximum relative capture-delay change (ms) | 5.354 |
+| Process peak RSS (MiB) | 99.863 |
+
+The summary reported capture and renderer shutdown completed, no frames saved or transmitted, and no reported errors. The 447 submitted frames and 14.90 mean FPS match the expected capture rate. The observed capture + render stage means sum to approximately 18.96 ms versus a nominal 66.67 ms inter-frame interval, with no meaningful relative capture-delay growth reported during the 30-second run. Host acquisition-to-present is not optical latency; relative timestamp drift is not absolute queue age. The user subsequently reported good fluidity in both profiles and little perceived quality difference, with a grainy image in both. Precise reflection/proportions, optical lag and restored desktop were not separately confirmed.
+
+Compare against the separate 30-second lightweight acquisition-only run (25.78% one-core CPU, 31.31 MiB peak RSS): integrated CPU is +4.665 percentage points and peak RSS +68.55 MiB, with identical 447-frame counts. Those differences include the renderer and different environment/processing measurements, not an isolated upload cost. Compared with the earlier 10-second experimental direct-native KMSDRM VGA preview, which used no owned Python copy (21.43% CPU, 98.61 MiB peak RSS), the integrated run shows +9.015 percentage points CPU and +1.25 MiB peak RSS; workloads/duration differ, so this is contextual rather than a controlled attribution.
+
+The subsequent matching auto HD result is recorded below. Confirm physical appearance/fluency and restoration, then test selected-camera removal in integrated mode. Longer stability, Mac live capture, cheaper cameras, Pi Zero 2 W and gallery fallback remain pending. No code or configuration changes were made from this evidence.
+
+##### Integrated auto HD KMSDRM mirror (reported 2026-12-17)
+
+The user-reported second manual mirror session used the same SDL3 3.2.10 / SDL_image 3.2.4 KMSDRM/OpenGL backend, detected/requested 1600×900 physical mode at 59.97 Hz, rotation 90, cover fit and C920/V4L2. The auto profile selected and negotiated native 1280×720 MJPG 15/1 FPS, colorspace 301991328; native output match and first RGBA32 frame were logged.
+
+| Metric | Lightweight VGA | Auto HD |
+|---|---:|---:|
+| Completion reason | duration_reached | duration_reached |
+| Elapsed (s) | 30.001181 | 30.058086 |
+| Frames submitted | 447 | 447 |
+| Mean presentation rate (FPS) | 14.8994 | 14.8712 |
+| First presented delay after initialization (ms) | 246.501 | 350.810 |
+| Mean capture/read (ms) | 13.612 | 48.443 |
+| Mean render (ms) | 5.350 | 9.758 |
+| Mean host acquisition to present-call return (ms) | 18.892 | 58.088 |
+| CPU (% of one core) | 30.445 | 90.506 |
+| Final relative capture-delay change (ms) | -0.408 | -5.717 |
+| Maximum relative capture-delay change (ms) | 5.354 | 17.404 |
+| Peak process RSS (MiB) | 99.863 | 116.695 |
+
+Both completed without reported errors, with capture/renderer shutdown reported and no saved/transmitted frames. Relative timestamp drift did not show sustained accumulation at the end of the 30-second HD run, but this metric cannot establish optical latency or absolute camera queue age. Capture and render means sum to 58.201 ms, leaving a theoretical 8.466 ms of the 66.667 ms frame interval (approximately 87.3% occupied), compared with 18.961 ms for VGA (28.4%). These are stage means, not worst-case guarantees. Mean process CPU is 90.506% of one core, not total four-core CPU or an isolated thread-utilization measurement. HD peak RSS is 16.832 MiB higher; CPU is +60.061 percentage points versus lightweight. HD acquisition-only previously used 74.26% CPU and 48.45 MiB peak RSS; integration is a different workload, not an isolated render-cost measurement.
+
+HD-first auto remains the approved policy; lightweight remains the lower-resource alternative. HD reaches the requested rate on the Pi/C920, but has limited sequential frame-processing headroom for future proximity processing; measure combined workloads before choosing a production detection schedule or optimizing buffer ownership. No profile or code changes made. The user confirmed good visual fluidity in both profiles, little perceived difference in quality, and a grainy image in both, suggesting lighting as a possible cause. Cause remains unverified. Reflection/proportions and desktop restoration were not separately confirmed; integrated camera removal, Mac/cheap webcam/Zero 2 W remain unverified. Both camera sources are landscape and cover fills the portrait 900×1600 logical output by cropping to approximately 405×720 (HD) or 270×480 (VGA), then upscaling. This geometry can reduce visible detail, but does not establish the cause of perceived grain. A controlled lighting/contain comparison can be performed without changing the camera policy.
+
+#### Pre-merge regression check (2026-12-17)
+
+The full 290-test application suite and 42 additional example tests (5 geometry, 11 gallery benchmark, 5 camera probe, 21 experimental mirror) passed independently on macOS Python 3.13.7 and 3.9.6. Native SDL3 gallery, synthetic YUY2/MJPG capture and manual-video pixel diagnostics passed on both Python versions. The separate SDL2 native dummy gallery regression passed using Python 3.9.6, including invalid-image skip, Escape, rotation, texture limits, contain and adaptive fit. These checks do not open the physical camera or certify a new Pi run. Relative documentation file destinations and whitespace checks also passed.
+
 ## Pending Validation
 
-- [ ] Integrated gallery, cover/contain/auto fit, portrait presentation and physical HDMI rotation with KMSDRM.
-- [ ] Local Esc, SSH interruption and desktop restoration.
-- [ ] At least 50 accelerated changes and a session of at least 30 minutes using production configuration; extend duration if necessary.
-- [ ] Available RAM, RSS, peak memory, CPU, swap, high-resolution images and stability.
-- [ ] Comparison with and without a desktop under equivalent conditions.
+- [x] Integrated gallery with cover fit and physical portrait HDMI presentation under KMSDRM (rotation 90°).
+- [x] Desktop restoration after the accelerated KMSDRM benchmark (confirmed by user).
+- [ ] Rotated contain/auto fit, local Esc and additional SSH interruption/recovery scenarios.
+- [x] At least 50 accelerated changes on Raspberry Pi 3B+ with Wayland (68 observed).
+- [x] A 30-minute Wayland session using the current production configuration (30-second interval; 59 changes).
+- [x] Initial Wayland accelerated RAM, RSS, peak memory, CPU and swap measurements.
+- [x] 30-minute Wayland resource measurements.
+- [ ] Broader high-resolution image tests and longer-term memory stability.
+- [x] Initial accelerated Wayland/KMSDRM resource comparison using the same interval and logical output size.
+- [x] 30-minute normal-interval SDL3 KMSDRM gallery benchmark (59 changes; zero errors/repeats/swap).
+- [x] User-confirmed physical image presentation during the normal-interval SDL3 KMSDRM benchmark.
+- [ ] Confirm SDL3 KMSDRM desktop restoration; additional dedicated-profile verification.
 - [ ] Raspberry Pi Zero 2 W and Raspberry Pi OS Lite.
 
 T02 and T03 evidence does not establish acceptance of every V0.1 criterion or certified support for other models.

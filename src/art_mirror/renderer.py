@@ -4,6 +4,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Protocol
 
+from .capture import VideoFrame
+
 
 class RendererEvent(Enum):
     NONE = "none"
@@ -39,4 +41,17 @@ class Renderer(Protocol):
 
     def shutdown(self) -> None:
         """Release resources, even after partial initialization; idempotent."""
+        ...
+
+
+class VideoRenderer(Protocol):
+    """Render owned decoded frames without exposing native textures."""
+
+    def initialize(self) -> None:
+        ...
+
+    def present_frame(self, frame: VideoFrame) -> None:
+        ...
+
+    def shutdown(self) -> None:
         ...

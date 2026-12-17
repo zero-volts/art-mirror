@@ -10,21 +10,10 @@ from ..geometry import (DEFAULT_AUTO_CROP_LIMIT_PERCENT, SUPPORTED_FITS, SUPPORT
                         adaptive_fit, bounded_texture_size, contain_rect, cover_rect,
                         destination_rect, logical_size, validate_auto_crop_limit_percent)
 from ..renderer import InvalidImageError, RendererError, RendererEvent
+from .image_errors import _is_file_error
 
 
 logger = logging.getLogger(__name__)
-
-# SDL_image exposes text, not a structured error category. Only recognize
-# explicit file/format diagnostics; unknown and resource errors are fatal.
-INVALID_FORMAT_ERRORS = frozenset({
-    "unsupported image format",
-    "corrupt png",
-    "corrupt jpeg",
-    "not a png file",
-    "not a jpeg file",
-    "invalid png",
-    "invalid jpeg",
-})
 
 
 def _load_libraries():
@@ -35,23 +24,6 @@ def _load_libraries():
     except (ImportError, OSError, RuntimeError) as error:
         raise RendererError(f"Cannot load SDL2/SDL2_image: {error}") from error
     return sdl2, sdl2.sdlimage
-
-
-def _is_file_error(path: Path, message: str) -> bool:
-    diagnostic = message.strip().lower()
-    if diagnostic in INVALID_FORMAT_ERRORS or diagnostic.startswith("not a jpeg file:"):
-        return True
-    if diagnostic.startswith("couldn't open "):
-        # Confirm file access failure where possible. EMFILE, ENOMEM, etc.
-        # are system failures, not reasons to discard an image.
-        try:
-            with path.open("rb"):
-                pass
-        except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError):
-            return True
-        except OSError:
-            return False
-    return False
 
 
 class SDLRenderer:

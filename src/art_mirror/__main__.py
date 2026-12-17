@@ -11,6 +11,7 @@ from .config import ConfigError, load_config
 from .gallery import Gallery
 from .geometry import SUPPORTED_ROTATIONS
 from .renderers.sdl_renderer import SDLRenderer
+from .renderers.sdl3_renderer import SDL3Renderer
 
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="Development window (450x800); fullscreen by default")
     parser.add_argument("--rotation", type=int, choices=SUPPORTED_ROTATIONS, default=0,
                         help="Clockwise image rotation in fullscreen (default: 0)")
+    parser.add_argument("--renderer", choices=("sdl2", "sdl3"), default="sdl2",
+                        help="Rendering backend (SDL2 baseline by default)")
     args = parser.parse_args(argv)
     if args.windowed and args.rotation != 0:
         parser.error("--rotation 90/270 requires fullscreen (omit --windowed)")
@@ -45,8 +48,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     config.images_directory, len(paths), config.interval_seconds, config.order, config.fit,
                     config.auto_crop_limit_percent)
         gallery = Gallery(paths, order=config.order)
-        renderer = SDLRenderer(fullscreen=not args.windowed, rotation=args.rotation, fit=config.fit,
-                               auto_crop_limit_percent=config.auto_crop_limit_percent)
+        renderer_class = SDL3Renderer if args.renderer == "sdl3" else SDLRenderer
+        renderer = renderer_class(fullscreen=not args.windowed, rotation=args.rotation,
+                                  fit=config.fit, auto_crop_limit_percent=config.auto_crop_limit_percent)
         return Application(gallery, renderer, config.interval_seconds).run()
     except ConfigError as error:
         logger.error("%s", error)

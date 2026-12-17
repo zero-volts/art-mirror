@@ -6,7 +6,7 @@
 
 Art Mirror is a local digital picture frame for an HDMI monitor. The V0.1 gallery is standalone and requires neither a camera nor an internet connection. Planned future functionality includes an electronic mirror mode with horizontally flipped live video and proximity activation.
 
-Mirror mode, detection and dedicated startup are requirements for future releases. Implementation and validation evidence is maintained separately in [validation.md](validation.md).
+Manual SDL3 mirror preview is available separately for validation. Automatic mirror activation, detection, gallery recovery and dedicated startup are requirements for future releases. Implementation and validation evidence is maintained separately in [validation.md](validation.md).
 
 ## Gallery Requirements
 
@@ -65,7 +65,8 @@ Results and limitations are documented in [validation.md](validation.md).
 - Do not assume support for the original Pi Zero (different 32-bit ARM architecture), 4K displays or identical video/detection performance across models.
 - Software development takes place on macOS; execution targets Raspberry Pi OS. Hardware tests are validated on the target device.
 - Initial target environment: 64-bit Raspberry Pi OS with desktop. The dedicated profile will be validated separately.
-- A USB camera may be used; its model and actual resolution are undecided.
+- Mirror mode should accommodate inexpensive, standard USB webcams, preferably with native 1280×720 (HD) capture, without depending on advanced features or a particular vendor. The current webcam is a development device, not a minimum hardware requirement. Actual supported formats, frame rates and image quality vary by model; lower-resolution capture profiles must be considered when needed. Validate representative low-cost hardware before claiming compatibility.
+- Automatic capture should prefer native HD at 15 FPS when eligible, then fall back to lower supported modes; retain a lightweight option for constrained hardware. The profile limit is a starting policy, not a certification of every device.
 - Mirror mode uses horizontally flipped live video, not an optical mirror.
 - Core functionality should not require an internet connection.
 - Camera frames are processed locally; they are neither recorded nor transmitted in the MVP.
@@ -113,9 +114,10 @@ FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-0
 
 ### Later Releases — Not Blocking the Gallery
 
-- USB camera model, formats and resolutions.
+- USB camera models, supported formats, actual resolutions and frame rates; validate a representative inexpensive UVC/HD webcam when available and determine the minimum acceptable video profile.
 - Distance thresholds for entering mirror mode and returning to the gallery.
 - Device location and lighting.
+- Future interactive mirror settings: allow the user to inspect supported camera resolutions, select an eligible mode manually and compare live previews using a mouse or touchscreen. Automatic selection remains available. Design the settings UI, mode change/recovery behavior, and persistence in a later release; no touch hardware or UI is required by the current gallery or isolated capture adapter.
 
 Requirement changes are recorded in the revision history and reflected in related architecture, tasks and tests.
 
@@ -129,3 +131,5 @@ Requirement changes are recorded in the revision history and reflected in relate
 | 4 | Configurable random/sequential order, AC-G11 and logging of each confirmed presentation. |
 | 5 | Configurable cover/contain fit (AC-G12) and hardware-aware proportional texture-limit downscaling (AC-G13). |
 | 6 | Adaptive image fitting (AC-G14): optional auto mode and configurable estimated cover crop limit, default 40%. |
+| 7 | Future mirror-mode compatibility with inexpensive standard USB webcams, preferably HD, with capability-based capture profiles and representative hardware validation. |
+| 8 | HD-first automatic camera mode selection with lightweight fallback/profile; future manual resolution selection and mouse/touch mirror settings. |

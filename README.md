@@ -2,7 +2,7 @@
 
 Art Mirror repurposes an old or unused HDMI monitor as a standalone digital picture frame for artwork and photographs. It is designed for Raspberry Pi and other resource-constrained devices.
 
-The architecture also accounts for a future mirror mode with a camera and proximity detection. The current version implements the image gallery; mirror mode is not yet available.
+The current gallery is standalone. A manual SDL3 mirror preview is also available using the same production capture/rendering adapters. Automatic proximity activation and gallery/mirror transitions are not implemented yet.
 
 ## Features
 
@@ -11,23 +11,24 @@ The architecture also accounts for a future mirror mode with a camera and proxim
 - Automatic in-memory downscaling when images exceed the renderer's maximum texture dimensions.
 - Automatic image changes at a configurable interval.
 - Random or sequential playback, without repeating an image within the same cycle.
-- SDL2 rendering with backend selection and acceleration diagnostics.
+- SDL2 gallery baseline and opt-in SDL3 renderer with gallery and mirror diagnostics.
+- Manual mirrored live video with reusable streaming textures, automatic HD-first camera selection and a lightweight capture profile.
 - Explicit 90° or 270° rotation for landscape outputs.
 - Invalid image handling, a black screen when no images are available, and console logging.
-- Modular Python implementation with 179 unit tests.
+- Modular Python implementation with 290 unit tests.
 
 ## Platforms
 
 | Platform | Status |
 |---|---|
 | Raspberry Pi 3B+ · 64-bit Raspberry Pi OS | Gallery operation verified under the Wayland desktop. |
-| macOS ARM64 | Graphics execution verified with Cocoa/Metal. |
-| Raspberry Pi 3B+ · KMSDRM | Feasibility verified with the prototype; integrated physical rotation and dedicated mode still require validation. |
+| macOS ARM64 | SDL2 Cocoa/Metal graphics verified; SDL3 native dummy/software gallery and mirror checks passed. SDL3 live camera preview remains pending. |
+| Raspberry Pi 3B+ · KMSDRM | Gallery and manual mirror tested at 1600×900 with 90° rotation; 30-minute gallery benchmark and VGA/HD mirror runs passed. Dedicated startup and integrated camera-removal recovery remain pending. |
 | Raspberry Pi Zero 2 W · 512 MB | Minimum design target; physical testing pending. |
 
 ## Installation
 
-Requirements: Python 3, SDL2, SDL2_image and PySDL2. Tested with Python 3.9.6 on macOS and Python 3.13.5 on Raspberry Pi OS.
+Baseline requirements: Python 3, SDL2, SDL2_image and PySDL2. Tested with Python 3.9.6 on macOS and Python 3.13.5 on Raspberry Pi OS.
 
 **macOS** (from the repository root):
 
@@ -42,6 +43,8 @@ python3 -m venv .venv
 sudo apt update
 sudo apt install --no-install-recommends python3-sdl2 libsdl2-2.0-0 libsdl2-image-2.0-0
 ```
+
+For the optional SDL3 evaluation, install native SDL3 and SDL3_image 3.2 or newer (Homebrew packages `sdl3 sdl3_image` on Mac, APT runtime packages `libsdl3-0 libsdl3-image0` on Raspberry Pi OS Trixie). No additional Python package is needed. Install only the runtime required by the selected adapter, or keep both available for separate benchmark processes. See [SDL3 gallery evaluation](examples/09-sdl3-gallery/README.md) and [manual mirror guide](examples/11-sdl3-mirror/README.md).
 
 Use each platform's native libraries. Do not transfer virtual environments or binaries between macOS and Linux.
 
@@ -89,10 +92,22 @@ CLI options:
 --config PATH           JSON file (default: config.json)
 --windowed              Development window instead of fullscreen
 --rotation {0,90,270}   Clockwise fullscreen rotation (default: 0)
+--renderer {sdl2,sdl3}  Graphics adapter (default: sdl2; sdl3 under evaluation)
 --help                  CLI help
 ```
 
 Press Esc or Ctrl+C to exit the gallery. No additional rotation is applied to an already portrait-oriented output. For SSH execution, file transfer and KMSDRM testing with desktop recovery, see the [execution guide](examples/03-gallery/README.md).
+
+### Manual SDL3 mirror preview
+
+Run from a normal graphical session with a compatible USB camera and the native SDL3 runtime installed:
+
+```bash
+PYTHONPATH=src python3 examples/11-sdl3-mirror/run_mirror.py \
+  --profile lightweight --fit cover --duration 30
+```
+
+Use `--profile auto` for HD-first selection or `--profile lightweight` for a VGA-limited resource profile. Camera formats are selected from native advertised capabilities (currently MJPG or YUY2 at 10–15 FPS). The mirror does not save or transmit frames. The separate preview exits after the requested duration or on Escape/Ctrl+C; it does not switch back to the gallery. See the [manual mirror guide](examples/11-sdl3-mirror/README.md) for Raspberry Pi SSH and KMSDRM execution, desktop recovery and performance measurements.
 
 ## Architecture
 
@@ -105,12 +120,12 @@ flowchart LR
     Catalog --> Gallery["Gallery"]
     App --> Gallery
     App --> Renderer["Renderer"]
-    Renderer --> SDL["SDLRenderer"]
+    Renderer --> SDL["SDLRenderer or SDL3Renderer"]
     SDL --> Geometry["Geometry"]
     SDL --> Display["HDMI"]
 ```
 
-The gallery does not depend on SDL, the graphics system or the clock. SDLRenderer manages textures and minimizes work while waiting.
+The gallery does not depend on SDL, the graphics system or the clock. The selected adapter manages textures and minimizes work while waiting. The manual mirror uses a separate Capture and VideoRenderer port with an owned RGBA32 VideoFrame contract. Only one SDL major version is loaded per application process.
 
 ## Testing
 
@@ -118,7 +133,7 @@ The gallery does not depend on SDL, the graphics system or the clock. SDLRendere
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-The unit tests use the Python standard library and do not require SDL or a display. Additional native tests are documented in [examples](examples/README.md).
+The unit tests use the Python standard library and do not require SDL or a display. Additional native tests are documented in [examples](examples/README.md). The [integrated Linux benchmark](examples/04-gallery-benchmark/README.md) measures playback stability, process CPU and memory, and system memory/swap without modifying the production application.
 
 ## Documentation
 
@@ -128,13 +143,14 @@ The unit tests use the Python standard library and do not require SDL or a displ
 - [Validation and benchmarks](docs/validation.md)
 - [ADR-0001: graphical output profiles](docs/adr/0001-rendering.md)
 - [ADR-0002: graphics stack selection](docs/adr/0002-gallery-renderer.md)
+- [ADR-0003: consistent SDL version for mirror mode](docs/adr/0003-mirror-sdl-version.md)
 - [Examples and diagnostics](examples/README.md)
 
 ## Roadmap
 
 1. Local gallery: implementation and basic operation verified.
 2. Integrated validation: dedicated mode, HDMI orientation, memory, CPU and stability.
-3. Mirror mode: video capture and horizontally flipped presentation.
+3. Manual mirror mode: SDL3 capture and horizontally flipped presentation tested on Pi 3B+; integrated removal and broader platform validation pending.
 4. Proximity interaction and state machine.
 5. Standalone deployment, recovery and physical design.
 

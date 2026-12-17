@@ -1,15 +1,15 @@
 # Architecture — V0.1
 
-Local, single-process application optimized for image presentation on Raspberry Pi. Playback logic, composition and the graphical adapter are separated. Mirror mode belongs to the future architecture and has not yet been implemented.
+Local, single-process application optimized for image presentation on Raspberry Pi. Playback logic, composition and the graphical adapter are separated. The manual SDL3 mirror composition is implemented separately and tested on Raspberry Pi 3B+; proximity activation and automatic gallery/mirror switching remain planned.
 
 Status, results and pending work: [tasks](tasks.md) and [validation](validation.md).
 
 ### Stack and Environments
 
 - Python 3 (compatible with 3.9.6 on Mac and 3.13.5 on Pi); the core uses the standard library.
-- PySDL2 0.9.17 + SDL2_image for JPEG/PNG decoding, textures, cropping, rendering and events. Verified native versions are recorded in validation.md.
+- PySDL2 0.9.17 + SDL2_image remains the gallery baseline. The opt-in SDL3Renderer uses ctypes with native SDL3/SDL3_image 3.2 APIs for the same port (T06.3, Raspberry Pi gallery benchmarks passed; remaining physical and recovery checks tracked separately). Verified native versions are recorded in validation.md.
 - JSON configuration. Unit tests use unittest (standard library).
-- On Mac, .venv with PySDL2 and pysdl2-dll; on Pi, system Python and APT packages. Do not transfer binaries or virtual environments. Set SDL_VIDEODRIVER in the environment to select the backend; do not make domain logic depend on the OS or device model.
+- On Mac, .venv with PySDL2 and pysdl2-dll for the SDL2 baseline and native Homebrew SDL3 libraries for SDL3; on Pi, system Python and APT packages. Do not transfer binaries or virtual environments. Set SDL_VIDEODRIVER in the environment to select the backend; do not make domain logic depend on the OS or device model.
 - Development profile: a portrait window on Mac and Wayland fullscreen on Pi. Dedicated profile: KMSDRM; feasibility verified on Pi 3B+ with HDMI, but final Lite deployment is not yet verified.
 
 ### Architectural Style: Modular, Ports and Adapters
@@ -26,12 +26,17 @@ flowchart TD
   APP --> GAL["Gallery: pure selection"]
   APP --> PORT["Renderer: Protocol"]
   APP --> CLOCK["Injectable monotonic clock"]
-  SDL["SDLRenderer"] -. implements .-> PORT
+  SDL["SDLRenderer (SDL2)"] -. implements .-> PORT
+  SDL3["SDL3Renderer (SDL3)"] -. implements .-> PORT
   FAKE["FakeRenderer (tests only)"] -. implements .-> PORT
   SDL --> GEO["Geometry: image fitting, texture bounds and rotation"]
   SDL --> LIB["SDL2 + SDL2_image"]
   LIB --> HDMI["Graphics output"]
-  MAIN --> SDL
+  SDL3 --> GEO
+  SDL3 --> LIB3["SDL3 + SDL3_image"]
+  LIB3 --> HDMI
+  MAIN -->|selected adapter| SDL
+  MAIN -->|selected adapter| SDL3
 ```
 
 Dependency direction matters: app.py knows the contract, not PySDL2; the adapter depends on the contract and geometry. __main__.py is the composition root connecting implementations. Gallery has no knowledge of windows, decoded files, time or SDL. Timing and error handling belong to Application. Tests can import the core without installing SDL.
@@ -52,21 +57,29 @@ art-mirror/
 │       ├── gallery.py
 │       ├── geometry.py
 │       ├── renderer.py
+│       ├── capture.py
 │       └── renderers/
 │           ├── __init__.py
-│           └── sdl_renderer.py
+│           ├── sdl_renderer.py
+│           ├── sdl3_renderer.py
+│           ├── sdl3_native.py
+│           └── image_errors.py
 ├── tests/
 │   ├── test_config.py
 │   ├── test_catalog.py
 │   ├── test_gallery.py
 │   ├── test_geometry.py
 │   ├── test_app.py
+│   ├── test_capture.py
 │   ├── test_sdl_renderer.py
+│   ├── test_sdl3_renderer.py
 │   └── test_main.py
 ├── examples/
 │   ├── 01-pysdl2/
 │   ├── 02-sdl-renderer/
-│   └── 03-gallery/
+│   ├── 03-gallery/
+│   ├── ...
+│   └── 09-sdl3-gallery/
 └── docs/
 ```
 
@@ -76,12 +89,21 @@ art-mirror/
 | catalog.py | discover_images(directory): sorted absolute paths of top-level regular JPEG/PNG files, without decoding. Case-insensitive extensions; no recursion or symlink following. |
 | gallery.py | Gallery class with configurable random/sequential selection and non-repeating cycles, session-wide invalid image exclusion and explicit confirmation of the last presented image. Depends on injectable random.Random; no SDL or clock. |
 | geometry.py | Centered cover/contain fitting, adaptive fit selection, bounded texture dimensions and logical/physical rotation through pure functions. |
-| renderer.py | Renderer port, event type and domain-specific errors, without importing SDL. |
-| renderers/sdl_renderer.py | Only concrete adapter; initialization, textures, images/black screen, event-driven redraw, exit and cleanup. Does not select images or intervals. |
+| renderer.py | Still-image Renderer and VideoRenderer ports, event type and domain-specific errors, without importing SDL. |
+| capture.py | Capture protocol, CaptureError, PixelFormat and validated immutable VideoFrame; no native dependencies. |
+| renderers/sdl_renderer.py | SDL2 baseline adapter; initialization, textures, images/black screen, event-driven redraw, exit and cleanup. Does not select images or intervals. |
+| renderers/sdl3_renderer.py | Opt-in SDL3 implementation of the still-image and video ports; no camera initialization. |
+| captures/profiles.py | Rank native camera profiles without hardware dependencies. |
+| captures/sdl3_capture.py | SDL3 camera lifecycle and owned RGBA32 frames. |
+| captures/sdl3_camera_native.py | Minimal lazy SDL3 camera bindings. |
+| sdl3_common.py | Shared native loading and ABI primitives. |
+| mirror.py | Manual mirror session orchestration using Capture and VideoRenderer. |
+| renderers/sdl3_native.py | Lazy ctypes bindings for the SDL3/SDL3_image 3.2 graphics API. |
+| renderers/image_errors.py | Shared conservative native image error classification. |
 | app.py | Coordinate the gallery and port, timing, errors, logging, events and cleanup. Injectable monotonic clock. |
-| __main__.py | Parse CLI options, create configuration, catalog, gallery and SDLRenderer; start Application. |
+| __main__.py | Parse CLI options, create configuration, catalog, gallery and selected renderer; start Application. |
 
-The V0.1 design is integrated into the code (T03.7/T03.8). Basic operation has been verified on Raspberry Pi 3B+; physical KMSDRM rotation validation and T04 production tests remain pending. No second concrete implementation will be added until a specific need arises.
+The V0.1 design is integrated into the code (T03.7/T03.8). Basic operation has been verified on Raspberry Pi 3B+; physical KMSDRM rotation and image presentation were verified, while broader T04 production acceptance remains pending. SDL3 is the second concrete implementation, added for mirror-mode evaluation.
 
 ### Implemented Contract: Renderer
 
@@ -129,7 +151,16 @@ class Renderer(Protocol):
 - `_draw` queries effective texture and output dimensions; for cover, use cover_rect with logical_size and SDL_RenderCopy to the full destination for 0°. For contain, use the entire source texture and contain_rect for a centered destination, leaving black margins as needed. In auto mode, use adaptive_fit with the current texture dimensions, the logical output dimensions and the configured crop limit to select one of those two paths. Recompute on redraw/resize without reading the file again or changing Gallery; log the estimated crop, limit and selected fit only after successful initial presentation, not on redraw. The estimate uses the actual texture ratio after optional texture-limit downscaling, before integer crop rounding. It does not analyze image content. For 90/270, use SDL_RenderCopyExF with SDL_FRect, default center and no flip; rotate the destination without an additional rotation buffer. Texture-bound downscaling is separate from presentation fit. T03.7 validates orientation at initialization and recalculates it when drawing textures to avoid reapplying rotation if the output changes to portrait. Allow 90/270 only in landscape fullscreen; reject square output, landscape fullscreen without rotation and rotation requested for already-portrait output. The development window resizes freely without rotation. Clear to black before drawing, also useful for transparent PNGs. SDL_RenderPresent returns void in SDL2, so only preceding operations and return without a detected error can be verified.
 - `wait_event` clears the SDL error before SDL_WaitEventTimeout to distinguish a normal timeout (0 with no message) from failure (0 with diagnostics). Esc, SDL_QUIT and window closure return QUIT; exposure, resizing/restoration and render target resets redraw only the existing texture (or black). A device reset is reported as RendererError, with no attempt to rebuild textures in V0.1. All these operations run on the main thread.
 - Idempotent shutdown releases the texture, renderer, window, codecs and owned video subsystem; restores the previous cursor state in fullscreen, even if it was already hidden. Failure to restore it does not prevent remaining cleanup and is propagated. If initial INIT fails, do not use video or create a window.
-- Unit tests mock SDL; native tests use dummy, Cocoa/Metal and Raspberry Pi 3B+. See [validation](validation.md) for results and limitations. Integrated dedicated mode and Zero 2 W remain pending.
+- Unit tests mock SDL; native tests use dummy, Cocoa/Metal and Raspberry Pi 3B+. See [validation](validation.md) for results and limitations. Integrated KMSDRM benchmarks passed on Pi 3B+; Lite deployment and Zero 2 W remain pending.
+
+### SDL3 Gallery Adapter (T06.3, evaluation)
+
+- `SDL3Renderer` implements the unchanged Renderer protocol with the same constructor options; the composition root chooses SDL2 by default or SDL3 via `--renderer sdl3`. Native libraries are loaded lazily by the selected adapter only. Neither Application, Gallery, Config, Catalog nor Geometry changes. No camera is initialized.
+- SDL3 has boolean success results for rendering and initialization and supports `SDL_RenderPresent` error reporting. Obtain the maximum square texture bound from renderer properties (`SDL.renderer.max_texture_size`, zero means no reported bound). Decode first, downscale proportionally if needed using `SDL_ScaleSurface`, preserve transparency and reuse existing geometry and conservative error classification. Keep one displayed texture and one temporary candidate; do not preload artwork.
+- Use `SDL_RenderTexture` / `SDL_RenderTextureRotated` with floating-point rectangles. Recalculate fit on redraw and enforce logical portrait orientation. Events use SDL3 event types and Escape scancode; device reset/loss terminates with diagnostics. Restore the cursor and release native resources after partial initialization and repeated shutdown.
+- For fullscreen Wayland, query the primary display desktop bounds and request that logical size at window creation; synchronize before renderer creation. This addresses a reported initial small-image flash and avoids assuming logical bounds are physical pixels. The physical Pi/Wayland retest confirmed requested and actual 900×1600 and no small-image flash. Windowed mode retains 450×800.
+- For fullscreen KMSDRM, preserve the original SDL-reported display dimensions by selecting an exact advertised mode before entering fullscreen; reject a mismatched mode or output instead of stretching the display. Verify mode/output before and after presentation. This is the workaround verified in the standalone mirror example; the gallery implementation still requires physical Pi testing. No permanent display settings change.
+- The native libraries and event/structure ABI target SDL 3.2. The experimental preview remains independent; no production capture contract or new dependency has been introduced. SDL2 remains the reference until equivalent benchmark and visual evidence supports migration. See [SDL3 gallery evaluation](../examples/09-sdl3-gallery/README.md).
 
 ### Implemented Configuration and CLI
 
@@ -149,7 +180,7 @@ class Renderer(Protocol):
 - fit is an optional string, exactly cover, contain or auto; default to cover for backward compatibility. auto_crop_limit_percent is optional and defaults to 40; accept finite numeric values in the inclusive range 0–100, excluding booleans. Invalid values raise ConfigError before renderer initialization regardless of fit; the composition root passes both validated values to SDLRenderer. Catalog, Gallery, Application and the Renderer port do not need to know the selected fit.
 - The interval is a positive, finite JSON number in seconds (accept 2.5; reject bool, strings, zero, negatives, NaN and infinity). No additional functionality or hot reloading.
 - An empty directory or one without supported formats causes a black screen and diagnostic. If it is missing or inaccessible, treat the catalog as unavailable and report it. Do not confuse configuration errors with individual invalid files.
-- Implemented execution options, separate from product preferences: `--config PATH` (default: config.json in the working directory), `--windowed` for development at 450×800, `--rotation {0,90,270}` to specify required physical rotation. Fullscreen by default. Apply zero rotation for effective portrait output; if the backend reports landscape, require explicit rotation for portrait mode rather than assuming mounting direction or applying double rotation. Reject incompatible combinations with diagnostics instead of ignoring rotation requests. Do not force a 1080p HDMI mode.
+- Implemented execution options, separate from product preferences: `--config PATH` (default: config.json in the working directory), `--windowed` for development at 450×800, `--renderer {sdl2,sdl3}` (default SDL2), `--rotation {0,90,270}` to specify required physical rotation. Fullscreen by default. Apply zero rotation for effective portrait output; if the backend reports landscape, require explicit rotation for portrait mode rather than assuming mounting direction or applying double rotation. Reject incompatible combinations with diagnostics instead of ignoring rotation requests. Do not force a 1080p HDMI mode.
 - Initial launch without installing the project as a package: `PYTHONPATH=src python3 -m art_mirror --config config.json --windowed`. On Pi, SDL_VIDEODRIVER selects Wayland/KMSDRM according to the session. Do not copy .venv from Mac.
 
 ### Implemented Catalog
@@ -256,11 +287,121 @@ flowchart TD
 |---|---|---|
 | Configuration | Intervals, thresholds, device and visual parameters. | Python + JSON; new parameters per release. |
 | Gallery | Discover images, select the next image and request presentation. | Standard Python; independent of renderer. |
-| Capture | Retrieve the latest webcam frame and manage availability. | OpenCV + V4L2. |
+| Capture | Retrieve the latest webcam frame and manage availability through a backend-independent port. | SDL3 camera API first; OpenCV/V4L2 are fallback candidates. |
 | Proximity | Translate presence signals into a proximity estimate. | OpenCV, initially Haar Cascade. |
 | Controller | Select GALLERY or MIRROR, with hysteresis and timing. | Pure Python logic, testable with unit tests. |
-| Renderer | Draw images or video without aspect-ratio distortion. | PySDL2/SDL2 for V0.1; video to be decided. |
+| Renderer | Draw images or video without aspect-ratio distortion; apply logical mirroring and rotation. | SDL2 for V0.1; SDL3 for both rendering and capture if the migration is validated. |
 | Application | Coordinate the loop, events, diagnostics and resource cleanup. | Python. |
+
+### Mirror Mode — Preliminary Technical Experiments
+
+The gallery release remains independent of camera capture. The [T05 discovery procedure](../examples/05-camera/README.md) queries actual Linux device capabilities and performs a bounded capture-only test with discarded frames. The [T06 synthetic SDL experiment](../examples/06-video-rendering/README.md) verifies texture reuse and logical horizontal mirroring independently of capture.
+
+The first candidate for the Capture port is SDL3, as defined in [ADR-0003](adr/0003-mirror-sdl-version.md). If SDL3 is adopted, both capture and rendering will use SDL3; the application must not load SDL2 and SDL3 together. The existing SDL2 renderer remains the baseline until the SDL3 camera and renderer have passed validation in independent experiments. OpenCV/V4L2 or other capture alternatives remain candidates if measurements justify them. A future frame contract should describe dimensions, pixel format, row pitch and ownership without exposing SDL or OpenCV objects in application logic. A streaming texture can be reused between frames, and SDL can combine horizontal reflection with output rotation. Separate camera mounting orientation, output rotation and logical reflection; apply each only once. The synthetic test uses contain geometry, not a final mirror presentation policy.
+
+The initial preview will be independent of proximity detection and production gallery integration. Capture/render latency, achieved FPS, memory, CPU, disconnection recovery and privacy behavior still require target testing. The experiment does not settle the production capture library, frame format or renderer contract. The conditional SDL3 migration must preserve existing gallery behavior and be supported by comparable performance and compatibility evidence.
+
+### Capture Port and Frame Contract (T06.1)
+
+The SDL3 native runtime and standalone camera experiments passed on the tested Pi/C920, including direct KMSDRM capture/display at 640×480 YUY2 and 1280×720 MJPG, both at 15 FPS. HD 30 FPS exceeded the measured pipeline budget. The accelerated SDL3 gallery benchmarks and 30-minute normal-interval KMSDRM run passed; the user confirmed correct image presentation during the 30-minute run; desktop restoration and the final SDL migration decision remain separate tasks. The revised backend-independent contract was approved and implemented on 2026-12-16. The standalone native camera adapter is implemented separately (T06.5b); physical Pi/C920 acquisition and removal/fresh-process recovery passed, and production integration remains pending.
+
+```python
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Optional, Protocol
+
+class PixelFormat(Enum):
+    RGBA32 = "rgba32"
+
+@dataclass(frozen=True)
+class VideoFrame:
+    width: int
+    height: int
+    pixel_format: PixelFormat
+    pitch: int
+    pixels: bytes = field(repr=False)
+    received_at_ns: int
+
+class CaptureError(Exception):
+    pass
+
+class Capture(Protocol):
+    def initialize(self) -> None: ...
+    def read_frame(self) -> Optional[VideoFrame]: ...
+    def shutdown(self) -> None: ...
+```
+
+**Responsibilities and lifecycle**
+
+- Initialization explicitly opens the chosen camera and negotiates a supported mode. Missing devices, denied permissions and recognized backend failures raise CaptureError. A failed or partial initialization can always be followed by shutdown. Reinitialization after shutdown is allowed; a second initialize while active is an error. Reading before initialization or after shutdown is an error.
+- read_frame returns a complete owned frame, or None if no new frame is currently available. Do not wait for the next frame inside the method; acquisition and conversion of an available frame still have processing cost. A known device removal/permission failure is not ordinary frame unavailability. On SDL3, a null acquisition can also indicate errors and disconnect may produce blank frames; camera events and timeout policy must be coordinated and tested, not inferred from frame contents (black is valid scene content).
+- shutdown is idempotent, releases only owned resources and is safe after partial initialization. Capture does not select artworks, crop, flip, scale for a display, detect proximity or write/transmit camera frames. The application will own activation/fallback policy. For the future proximity feature it may need camera frames while the gallery is displayed, so camera activity indication and privacy policy must be addressed in that integration task.
+- Use the existing single-threaded SDL event ownership model initially. No independent competing SDL event consumer: the eventual application event routing must deliver camera removal/permission events to capture handling rather than let Renderer.wait_event discard them. The standalone adapter can be tested in a separate native process. No new event bus, worker thread or unbounded frame queue in this task.
+
+**Frame format and ownership**
+
+- Revised first common format: RGBA32 (successive R, G, B, A bytes per pixel, independent of host endianness). It matches the already measured preview normalization, unlike the earlier proposed RGB24. It describes the decoded frame buffer, not the camera's native encoding. A native YUY2/MJPG camera profile may be selected; MJPG must be decoded and YUY2 converted before creating a frame in this initial contract. Only RGBA32 is accepted initially; native YUY2 or other formats can be added if integrated measurements warrant them. No hardware or library types leak into the core.
+- width and height must be positive integers (excluding bool); pitch must be an integer at least width * 4; pixels must be immutable owned bytes with length exactly pitch * height; received_at_ns must be a nonnegative integer sampled from the host monotonic clock at acquisition. Row padding is allowed; consumers must honor pitch and not interpret padding bytes as pixels. These invariants are checked at construction; programming errors raise ValueError rather than CaptureError. Pixel bytes are excluded from the frame representation to prevent accidental dumping in ordinary diagnostics. Already owned bytes are retained without an additional copy.
+- Do not expose a native SDL pointer or keep a borrowed camera surface beyond the acquisition/normalization/copy operation. Always release the acquired camera surface with SDL_ReleaseCameraFrame, including conversion/copy failure; destroy only temporary owned conversion/decoded surfaces. The immutable Python buffer remains valid independently of the camera. Do not keep a frame history. The integrated loop should discard frames it no longer needs.
+- At 640×480 RGBA32, a tightly packed frame is 1,228,800 bytes (~1.17 MiB); at 1280×720 it is 3,686,400 bytes (~3.52 MiB). At 15 FPS, the nominal payload copied once per frame is about 17.6 and 52.7 MiB/s, respectively, before padding and additional conversion/upload. This is arithmetic, not measured throughput, CPU use or total RSS. The standalone preview uploaded from native surfaces and did not measure the extra owned Python buffer copy. Measure that cost in the production adapter benchmark before introducing borrowed buffers, native YUV textures, or buffer pooling.
+- received_at_ns identifies when the host acquired the frame, not when photons reached the camera; it cannot establish optical latency or absolute camera queue age. Prior relative delay metrics use camera timestamps separately for diagnostics.
+
+**Capture settings**
+
+- Revised proposed automatic profile: prefer 1280×720 / 15 FPS with MJPG when advertised, falling back to lower modes including 640×480 / 15 FPS with YUY2. Retain an explicitly selectable lightweight profile capped at 640×480 / 15 FPS for resource-constrained targets. Neither is a validated minimum for all cameras. Do not hard-code C920 indices, vendor IDs, or assume all UVC devices advertise those modes.
+- Profile/device configuration belongs to the concrete adapter; discover actual advertised capabilities, report requested versus negotiated profile, and propose a bounded fallback to a practical supported mode rather than silently increasing load. Exact fallback ranking and camera selection configuration will be reviewed when designing the adapter. If no usable profile can be opened, report the cause and retain gallery availability. No production default or camera configuration was changed here.
+
+**Implemented scope and acceptance tests (T06.1)**
+
+- Added `src/art_mirror/capture.py` (Capture port, CaptureError, PixelFormat, validated immutable VideoFrame) and `tests/test_capture.py`.
+- Fourteen frame validation/ownership tests and six fake Capture lifecycle examples passed. The complete 226-test suite passed on macOS Python 3.13.7 and 3.9.6 without SDL or a camera for the capture tests. The Protocol specifies behavior; these fake tests illustrate the contract and do not certify any real adapter.
+- Do not modify Renderer or Application, select SDL3 as default, introduce camera CLI/config, implement device discovery/capture, detector or mirror integration in this contract-only step. A subsequent isolated SDL3Capture adapter will test actual negotiated mode, frame acquisition/release, copy/conversion, device-removal/permission handling, shutdown and performance on Mac/Pi. The inexpensive USB camera and physical Zero 2 W remain unverified.
+
+References: [SDL_AcquireCameraFrame](https://wiki.libsdl.org/SDL3/SDL_AcquireCameraFrame), [SDL_ReleaseCameraFrame](https://wiki.libsdl.org/SDL3/SDL_ReleaseCameraFrame), [SDL_Surface and row pitch](https://wiki.libsdl.org/SDL3/SDL_Surface), [Raspberry Pi UVC capability discussion](https://forums.raspberrypi.com/viewtopic.php?t=365378). Device-specific performance evidence is in [validation](validation.md).
+
+### Proposed SDL3 Capture Adapter (T06.5)
+
+**Status:** HD-first automatic and lightweight profile selection approved on 2026-12-16 and implemented as pure logic (T06.5a). The standalone native adapter is implemented (T06.5b); physical Pi/C920 acquisition at HD/VGA and removal/fresh-process recovery passed. Mac/other-camera capture and final integration remain pending. This does not change production configuration or select SDL3 as the default runtime.
+
+- Implement an isolated `SDL3Capture` implementing the existing Capture port. Keep camera settings and native format selection inside the capture adapter, independent of the gallery and Renderer. Reuse minimal SDL3 native loading/binding utilities without importing experimental scripts or initializing video. Own only the camera subsystem, not the entire SDL runtime.
+- Select the first enumerated camera by default; allow an explicit enumeration index in the diagnostic. Treat the index and SDL instance ID as session-local, not persistent physical identities. Log the chosen device and driver; do not silently switch devices on failure.
+- Discover advertised native specifications before opening a camera. Pass a selected advertised specification (including its colorspace and rational frame rate) to SDL_OpenCamera rather than requesting an arbitrary output that can introduce hidden conversions. Report the selected and SDL-reported effective format after permission is granted. Validate returned dimensions, encoding and frame rate against the selected profile limits; SDL_GetCameraFormat is the effective output specification, not independent proof of the hardware's native mode.
+
+| Proposed profile | Maximum width × height | Target / default maximum FPS | Encoding preference at equivalent dimensions/rate |
+|---|---|---|---|
+| Auto (default) | 1280×720 | 15 | MJPG, then YUY2 at HD; YUY2, then MJPG at VGA |
+| Lightweight | 640×480 | 15 | YUY2, then MJPG |
+
+- Revised automatic selection: prefer HD at 15 FPS (MJPG, then YUY2), then VGA at 15 FPS (YUY2, then MJPG). Consider additional eligible native modes within the selected profile's limits, prioritizing the closest rate to 15 FPS, then pixel area, then encoding preference. Lower-rate HD is eligible if the higher-priority modes are unavailable. The lightweight profile excludes HD modes. Use stable tie-breaks independent of enumeration order. This ranking is implemented in `captures/profiles.py`. Compare rates as rational numbers, not rounded integers. Consider only formats with positive dimensions and specified positive rates within the selected profile limits; use an initial practical minimum of 320×180 and 10 FPS. Encoding preferences apply when equivalent modes exist. Start with the already tested YUY2 and MJPG conversion paths; other raw formats (e.g. NV12/BGRA on Mac) may be added to the supported set once conversion is verified. No implicit upscaling, FPS increase, untested-format conversion or camera model-specific rules.
+- Compatibility decision for cameras exposing only 30 FPS: keep 15 FPS as the default ceiling and produce a clear unsupported-profile diagnostic if no eligible mode exists. Consider an explicitly enabled higher-rate option, measured separately (including native capture cost); dropping output frames alone does not establish that USB transfer or camera-driver cost is reduced. This initial policy is implemented; compatibility with the user's other cameras is not confirmed.
+- For the initial standalone adapter, pump and route camera events in the owning thread, match removal/denial against the selected instance ID, and use a bounded permission wait. Do not infer loss from black frames; do not install a competing global event consumer when integrating with the gallery later. A null acquisition without an error or recognized removal remains a normal no-frame result; the diagnostic will have a bounded no-frame timeout. Later application-level recovery and event routing are separate.
+- Normalize acquired surfaces to RGBA32, copy pitch × height bytes once into an owned VideoFrame and release the borrowed SDL surface in all paths. Clean up temporary decoded/converted surfaces and camera/subsystem ownership even after failures. No frame history, worker thread, OpenCV, recording, transmission, rendering or proximity detection in this task.
+
+**Future user-configurable camera modes and interaction**
+
+- Expose the currently connected camera's advertised capabilities separately from the ordered eligible modes; the UI may present supported resolutions and available rates/encodings rather than hard-coded choices. `rank_modes` retains eligible original mode values for selection; discovery of all native capabilities is a future adapter responsibility. Clearly distinguish unsupported/unvalidated modes from selectable ones.
+- Provide automatic selection and an explicit manual mode selection in a later release. Validate a selected mode against current camera capabilities and supported processing limits before opening it. The user should be able to compare the live preview at different eligible resolutions using mouse or touchscreen controls while in mirror mode. Show effective settings and a clear failure with recovery to the previous working mode or gallery. Exact UI, input handling and persistence are deferred; do not depend on SDL UI inside capture negotiation.
+- A selected camera mode must remain a camera setting, distinct from display resolution, fit and rotation. Do not introduce GUI dependencies or reconfigure active capture in this step.
+
+**Implementation and acceptance plan**
+
+1. **Implemented (T06.5a):** pure profile selection in `captures/profiles.py`: CameraMode, CameraProfile, rank_modes and select_mode. Nineteen unit tests cover HD/VGA preferences, rational rates, bounded fallback, invalid/unsupported modes, 30-FPS-only devices, deterministic ranking, immutable mode data and empty capabilities. Device enumeration/index errors belong to the native adapter step. No physical camera or SDL needed.
+2. **Implemented (T06.5b):** `captures/sdl3_camera_native.py` binds SDL 3.2 camera/SDL_image calls and copies native discovery lists. `captures/sdl3_capture.py` implements SDL3Capture, opens the highest-ranked advertised mode, checks permission and effective dimensions/encoding/rate, and converts/copies/releases each frame. It latches recognized capture failures until shutdown. It owns a camera-subsystem reference, not global SDL teardown. Camera events are drained only in standalone ownership using SDL_PeepEvents restricted to camera-event types and matching the selected instance ID; integrated event routing remains mandatory before gallery use. Common ABI/loading helpers moved to `sdl3_common.py` and remain shared with the SDL3 renderer; no renderer behavior or application configuration change. Twenty-six mocked tests passed; native synthetic conversion and existing gallery pixel tests passed on Mac. Physical Pi/C920 validation passed.
+3. Implemented [standalone diagnostic](../examples/10-sdl3-capture/README.md); physical Pi/C920 runs passed, live Mac runs pending: device enumeration, selected/effective profile, decoded frame count and FPS, conversion/copy timing, CPU and peak RSS; confirm release on interruption and camera disconnection. Compare with prior capture-only measurements as context, since those did not decode/copy frames. Validate the Mac's actual advertised formats and cheap UVC hardware independently; neither has been established by the C920 experiments.
+
+References: [SDL_GetCameraSupportedFormats](https://wiki.libsdl.org/SDL3/SDL_GetCameraSupportedFormats), [SDL_OpenCamera](https://wiki.libsdl.org/SDL3/SDL_OpenCamera), [SDL_GetCameraFormat](https://wiki.libsdl.org/SDL3/SDL_GetCameraFormat), [SDL_GetCameraPermissionState](https://wiki.libsdl.org/SDL3/SDL_GetCameraPermissionState), [SDL camera events](https://wiki.libsdl.org/SDL3/SDL_EventType), [SDL_PeepEvents](https://wiki.libsdl.org/SDL3/SDL_PeepEvents), [SDL_PumpEvents](https://wiki.libsdl.org/SDL3/SDL_PumpEvents), [Raspberry Pi UVC webcam discussion](https://forums.raspberrypi.com/viewtopic.php?t=365378).
+
+### Manual mirror composition (T06.6)
+
+Implemented an opt-in mirror-only example with the production SDL3 adapters. The gallery CLI, default renderer and still-image Renderer contract remain unchanged. A separate VideoRenderer protocol exposes initialize, present_frame and shutdown. MirrorApplication depends on Capture and VideoRenderer; it presents each acquired frame once, discards its Python reference, sleeps briefly when no frame is available, fails after three seconds without a frame, and shuts capture down before the renderer even on partial initialization or failure. It does not schedule a separate worker or maintain a frame queue.
+
+The SDL3Renderer presents immutable RGBA32 bytes through one reusable streaming texture at the original frame dimensions and row pitch. The synchronous SDL_UpdateTexture path is the same API family as the earlier measured preview; no additional Python-owned pixel copy, native-buffer pooling or lock-based upload optimization is introduced. A size change replaces the streaming texture; frames exceeding the renderer's reported texture limit fail clearly. The shared still-image draw path applies existing cover/contain geometry and display rotation, with horizontal reflection only for video. Redraw events retain that reflection; presenting artwork or black releases/replaces the video texture. KMSDRM preserves and verifies the detected physical mode as in the gallery.
+
+SDL3Capture accepts an optional event-pump callback. In the mirror composition, SDL3Renderer.poll_events is the sole SDL_PollEvent consumer, routes camera-device events to capture.handle_camera_event, and stops on Escape/window close. The callback is used during permission waiting and acquisition; capture does not separately pump/peep events in this mode. Standalone capture retains its previous selective camera-event pump. Camera events include the device instance ID; selected-camera removal/denial triggers failure, not blank-frame interpretation. The active mirror exits on loss; automatic reconnect and switching back to gallery are deferred.
+
+The bounded manual example reports frames submitted, CPU, first present delay, acquisition/copy time, render/upload time, host acquisition-to-present wall time and relative camera timestamp drift, obtained via a diagnostic-only timestamp callback without changing VideoFrame. This is not optical latency or a measurement of actual monitor refresh, and no Python queue does not eliminate camera-driver backlog. The first physical test uses lightweight then auto under matching KMSDRM conditions.
+
+Native dummy/software mirror checks passed for 0/90/270 rotation and cover/contain, padded pitches, changed frame content, texture reuse and camera/Escape event dispatch. Nineteen new tests (290 total) passed on both Mac Python versions; existing native gallery and capture synthetic diagnostics also passed. Integrated physical Pi/C920 KMSDRM VGA and HD runs completed at approximately 15 FPS; the user reported good fluidity in both. Integrated removal, Mac live testing and broader device validation remain pending. See [example](../examples/11-sdl3-mirror/README.md). References: [SDL_CreateTexture](https://wiki.libsdl.org/SDL3/SDL_CreateTexture), [SDL_UpdateTexture](https://wiki.libsdl.org/SDL3/SDL_UpdateTexture), [SDL_RenderTextureRotated](https://wiki.libsdl.org/SDL3/SDL_RenderTextureRotated), [SDL_PollEvent](https://wiki.libsdl.org/SDL3/SDL_PollEvent), [Raspberry Pi KMSDRM/OpenGL discussion](https://forums.raspberrypi.com/viewtopic.php?t=350564).
 
 ## Preliminary State Machine
 

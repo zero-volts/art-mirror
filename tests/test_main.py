@@ -54,6 +54,20 @@ class MainTests(unittest.TestCase):
         self.assertEqual(seconds, 2.5)
         self.application.return_value.run.assert_called_once_with()
 
+    def test_explicit_sdl3_uses_same_application_without_sdl2(self):
+        with patch.object(cli, "SDL3Renderer") as sdl3:
+            self.assertEqual(cli.main(self.args("--renderer", "sdl3", "--windowed")), 0)
+        self.renderer.assert_not_called()
+        sdl3.assert_called_once_with(fullscreen=False, rotation=0, fit="cover",
+                                     auto_crop_limit_percent=40.0)
+        self.assertIs(self.application.call_args.args[1], sdl3.return_value)
+
+    def test_invalid_renderer_rejected(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            cli.main(self.args("--renderer", "other"))
+        self.assertEqual(error.exception.code, 2)
+        self.renderer.assert_not_called()
+
     def test_composes_sequential_order_from_configuration(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
         data["order"] = "sequential"
