@@ -79,6 +79,15 @@ class Gallery:
         del self._available[path]
         self._pending = None
 
+    def mark_current_invalid(self) -> None:
+        """Discard an artwork that failed to load again after presentation."""
+        if self._current is None or self._pending is not None:
+            raise ValueError("No current artwork available for invalidation")
+        del self._available[self._current]
+        if self._current in self._remaining:
+            self._remaining.remove(self._current)
+        self._current = None
+
     def _require_pending(self, path: Path) -> None:
         if self._pending is None or path != self._pending:
             raise ValueError(f"Image is not the pending candidate: {path}")

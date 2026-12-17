@@ -84,6 +84,30 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(capture.device.instance_id, 99)
         self.assertEqual(capture.selected_mode, VGA)
 
+    def test_explicit_diagnostic_low_mode_is_not_production_profile(self):
+        low = CameraMode(320, 240, "YUY2", 5, 1)
+        self.mode = low
+        self.discover.return_value = (replace(self.device, modes=(VGA, low)),)
+        capture = SDL3Capture(mode_selector=lambda modes: low)
+        self.addCleanup(capture.shutdown)
+        capture.initialize()
+        self.assertEqual(capture.effective_mode, low)
+
+    def test_selector_must_return_advertised_mode(self):
+        capture = SDL3Capture(mode_selector=lambda modes: HD)
+        self.addCleanup(capture.shutdown)
+        with self.assertRaisesRegex(CaptureError, "unsupported native mode"):
+            capture.initialize()
+        self.sdl.SDL_OpenCamera.assert_not_called()
+
+    def test_diagnostic_effective_mode_must_match_selection(self):
+        low = CameraMode(320, 240, "YUY2", 5, 1)
+        self.discover.return_value = (replace(self.device, modes=(VGA, low)),)
+        capture = SDL3Capture(mode_selector=lambda modes: low)
+        self.addCleanup(capture.shutdown)
+        with self.assertRaisesRegex(CaptureError, "Unexpected effective"):
+            capture.initialize()
+
     def test_no_devices(self):
         self.discover.return_value = ()
         with self.assertRaisesRegex(CaptureError, "No camera"):

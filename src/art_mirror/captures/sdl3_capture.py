@@ -22,14 +22,18 @@ class SDL3Capture:
 
     The injected pump receives handle_camera_event and must route camera events.
     When provided, capture never independently consumes the SDL event queue.
+    An optional mode selector may choose a different advertised YUY2/MJPG
+    mode (e.g. low-workload detection); default mirror profile policy is unchanged.
     """
 
-    def __init__(self, profile=CameraProfile.AUTO, camera_index=0, *, event_pump=None):
+    def __init__(self, profile=CameraProfile.AUTO, camera_index=0, *, event_pump=None,
+                 mode_selector=None):
         if type(camera_index) is not int or camera_index < 0:
             raise ValueError("Camera index must be a nonnegative integer")
         if not isinstance(profile, CameraProfile):
             raise ValueError("Unsupported camera profile")
         self._event_pump = event_pump
+        self._mode_selector = mode_selector
         self.profile = profile
         self.camera_index = camera_index
         self.devices = ()
@@ -59,7 +63,15 @@ class SDL3Capture:
             self.device = self.devices[self.camera_index]
             if self.device.format_error:
                 raise CaptureError(self.device.format_error)
-            self.selected_mode = select_mode(self.device.modes, self.profile)
+            if self._mode_selector is None:
+                self.selected_mode = select_mode(self.device.modes, self.profile)
+            else:
+                self.selected_mode = self._mode_selector(self.device.modes)
+                if (self.selected_mode not in self.device.modes
+                        or self.selected_mode.encoding not in ("YUY2", "MJPG")
+                        or self.selected_mode.fps is None
+                        or min(self.selected_mode.width, self.selected_mode.height) <= 0):
+                    raise CaptureError("Mode selector returned an unsupported native mode")
             spec = native.to_spec(self.selected_mode)
             LOG.info("Camera: %s | driver=%s | requested=%s", self.device.name,
                      decode(sdl.SDL_GetCurrentCameraDriver()), self.selected_mode)
@@ -69,7 +81,7 @@ class SDL3Capture:
             actual = native.CameraSpec()
             native.check(sdl, sdl.SDL_GetCameraFormat(self._camera, C.byref(actual)), "SDL_GetCameraFormat")
             self.effective_mode = native.to_mode(sdl, actual)
-            if not rank_modes([self.effective_mode], self.profile):
+            if self._mode_selector is None and not rank_modes([self.effective_mode], self.profile):
                 raise CaptureError(f"Effective camera mode outside profile: {self.effective_mode}")
             if (self.effective_mode.width, self.effective_mode.height, self.effective_mode.encoding,
                     self.effective_mode.fps) != (self.selected_mode.width, self.selected_mode.height,

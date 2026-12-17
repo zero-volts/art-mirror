@@ -1,6 +1,6 @@
 # Architecture — V0.1
 
-Local, single-process application optimized for image presentation on Raspberry Pi. Playback logic, composition and the graphical adapter are separated. The manual SDL3 mirror composition is implemented separately and tested on Raspberry Pi 3B+; proximity activation and automatic gallery/mirror switching remain planned.
+Local, single-process application optimized for image presentation on Raspberry Pi. Playback logic, composition and the graphical adapter are separated. The manual SDL3 mirror composition is implemented separately and tested on Raspberry Pi 3B+; gallery/mirror switching with simulated presence is implemented and tested locally; real proximity activation and physical integrated validation remain pending.
 
 Status, results and pending work: [tasks](tasks.md) and [validation](validation.md).
 
@@ -98,9 +98,11 @@ art-mirror/
 | captures/sdl3_camera_native.py | Minimal lazy SDL3 camera bindings. |
 | sdl3_common.py | Shared native loading and ABI primitives. |
 | mirror.py | Manual mirror session orchestration using Capture and VideoRenderer. |
+| state_machine.py | Hardware-independent mode policy with normalized presence, video availability and monotonic confirmation timing. |
 | renderers/sdl3_native.py | Lazy ctypes bindings for the SDL3/SDL3_image 3.2 graphics API. |
 | renderers/image_errors.py | Shared conservative native image error classification. |
-| app.py | Coordinate the gallery and port, timing, errors, logging, events and cleanup. Injectable monotonic clock. |
+| app.py | Coordinate the gallery and port, timing, errors, logging, events and cleanup. GalleryPlayback shares selection/presentation/restoration and deadlines with the interactive session. Injectable monotonic clock. |
+| interactive.py | Single-renderer session combining gallery playback, state controller, capture and injected observations/event pump. |
 | __main__.py | Parse CLI options, create configuration, catalog, gallery and selected renderer; start Application. |
 
 The V0.1 design is integrated into the code (T03.7/T03.8). Basic operation has been verified on Raspberry Pi 3B+; physical KMSDRM rotation and image presentation were verified, while broader T04 production acceptance remains pending. SDL3 is the second concrete implementation, added for mirror-mode evaluation.
@@ -403,16 +405,109 @@ The bounded manual example reports frames submitted, CPU, first present delay, a
 
 Native dummy/software mirror checks passed for 0/90/270 rotation and cover/contain, padded pitches, changed frame content, texture reuse and camera/Escape event dispatch. Nineteen new tests (290 total) passed on both Mac Python versions; existing native gallery and capture synthetic diagnostics also passed. Integrated physical Pi/C920 KMSDRM VGA and HD runs completed at approximately 15 FPS; the user reported good fluidity in both. Integrated removal, Mac live testing and broader device validation remain pending. See [example](../examples/11-sdl3-mirror/README.md). References: [SDL_CreateTexture](https://wiki.libsdl.org/SDL3/SDL_CreateTexture), [SDL_UpdateTexture](https://wiki.libsdl.org/SDL3/SDL_UpdateTexture), [SDL_RenderTextureRotated](https://wiki.libsdl.org/SDL3/SDL_RenderTextureRotated), [SDL_PollEvent](https://wiki.libsdl.org/SDL3/SDL_PollEvent), [Raspberry Pi KMSDRM/OpenGL discussion](https://forums.raspberrypi.com/viewtopic.php?t=350564).
 
-## Preliminary State Machine
+## State Machine (T08/T09)
 
 ```mermaid
 stateDiagram-v2
   [*] --> GALLERY
-  GALLERY --> MIRROR: Proximity confirmed
-  MIRROR --> GALLERY: Sustained absence or camera failure
+  GALLERY --> MIRROR: Sustained presence and available camera
+  MIRROR --> GALLERY: Sustained absence
+  MIRROR --> GALLERY: Camera failure
 ```
 
-Switching logic will not depend directly on OpenCV. It should accept signals and time as inputs, allowing tests without a camera, monitor or real waits.
+- Keep two presentation modes, GALLERY and MIRROR. Confirmation timers are internal state, not additional presentation modes.
+- The hardware-independent controller accepts normalized presence/absence/unknown observations, camera video availability and monotonic time. It has no SDL, OpenCV, GPIO, sensor selection, image loading or sleeping dependency.
+- A continuous positive presence interval of 1 second initially permits entry. A continuous absence interval (proposed initial 4 seconds) permits exit. Opposite observations cancel pending confirmation; unknown/stale observations must not complete a confirmation interval. Configurable timings and entry/exit distance thresholds are distinct concerns; thresholds belong to the detection layer.
+- Camera failure always takes precedence over presence, immediately requesting gallery mode. Without an available camera, do not enter mirror mode. T11 defines session-level detector-loss and camera failure recovery below.
+- The application controller (T11) owns the gallery interval and renderer operations: suspend/reset the timer on mirror entry, retain the current artwork and collection progress, restore the artwork on return and restart a full interval after presentation. Gallery selection remains independent of the state machine. The state machine must not load or retain gallery image pixels.
+- T08/T09 implementation: [state_machine.py](../src/art_mirror/state_machine.py) exposes Mode, Presence and StateMachine. The read-only mode property and update(presence, camera_available=..., now=...) return the requested mode. Supply nonnegative, nondecreasing monotonic seconds; update once per fresh observation (never replay a cached observation as fresh), or immediately when camera video fails. Availability means usable live video, not just device discovery.
+- Constructor parameters presence_seconds (1.0), absence_seconds (4.0), and max_observation_gap_seconds (0.5) accept positive finite numbers. The latter is a provisional sampling policy: a gap exceeding the limit resets confirmation, even if the next observation matches. Initially aim for observations about every 250 ms when calibrating the detector; measure and adjust later. UNKNOWN resets confirmation without switching modes by itself. T11 handles prolonged detector unavailability at the composition boundary.
+- Timing and mode are instance-local; no background tasks, real clock calls, sleeps, sensor I/O or additional dependencies. Tests supply explicit simulated timestamps. JSON configuration for confirmation timings is deferred; T11a wires the state machine into a separate simulated-presence composition without changing the gallery or standalone mirror CLI.
+- Twenty-five deterministic tests passed as part of the 315-test application suite on both Mac Python versions. See [validation](validation.md).
+
+### Presence Sources and Camera Availability
+
+Presence detection and live video capture have different responsibilities. SDL3Capture provides video frames and camera lifecycle; a future detector translates observations into a normalized presence signal. A camera-based detector may reuse that capture source, while a physical sensor may supply the signal independently. Neither detector type renders video or controls gallery playback. The composition/application layer connects them and handles availability.
+
+Candidate detection adapters for evaluation (not selected or implemented):
+
+| Candidate | What to validate |
+|---|---|
+| Camera-based motion/proximity | Qualifying motion in the approximate 60 cm activation zone; lighting variation, calibration, false activations and frame-rate impact. Stationary-person detection is not required for T10. |
+| Time-of-flight (ToF) distance | Useful distance range and field of view, enclosure placement, surface/ambient-light sensitivity and ability to distinguish a person from other objects. |
+| Ultrasonic distance | Activation zone, near limits, reflections, stationary detection and false triggers from nearby objects. |
+| Passive infrared (PIR) motion | Whether motion-only observations can support stable presence detection or require a complementary source. |
+| mmWave presence radar | Stationary-person detection, zone configuration, false triggers, module cost and integration effort. |
+
+Evaluate additional sources on target hardware; compare power/resource cost, latency, stationary presence, false activations, privacy and usability. Do not require a physical sensor for the camera-first MVP. If no detector is available, do not activate mirror automatically; if no video camera is available, remain in gallery regardless of detection. Automatic detector priority/failover and reconnection are future integration decisions, not part of T08/T09.
+
+## Integrated Simulated-Presence Session (T11a)
+
+The [interactive diagnostic](../examples/12-interactive/README.md) composes one SDL3Renderer, SDL3Capture, Gallery, GalleryPlayback and StateMachine. InteractiveApplication depends on the still/video renderer ports, Capture, injected fresh observations, a shared event-pump callback and injectable clock/sleep. It does not import SDL or a detector library. GalleryPlayback reuses the existing gallery presentation/error policy in both Application and InteractiveApplication.
+
+- Begin with artwork and no camera. Simulated presence (M/G or an elapsed-time schedule) opens capture on demand; confirmation starts only on fresh usable frames. During confirmation gallery timing continues. Actual boot-to-mirror latency includes camera startup. While absent in mirror mode, the camera remains active until absence confirmation finishes.
+- On mirror entry discard the gallery deadline without altering its current path, remaining collection or order. The SDL3 renderer replaces the artwork texture with a reusable video texture. On return close the camera, reload only the previous artwork and restart a full interval after presentation. If that file is now invalid, discard it and follow normal invalid-image recovery. No image collection or old video frames are cached.
+- Camera removal/permission/acquisition errors and a three-second no-frame timeout request gallery immediately after failure detection. For this diagnostic, latch the failure for the session to avoid repeated open attempts; restart to retry. Normal successful transitions may reopen capture. An actual startup camera check is deferred until first simulated presence. Real reconnect/long detector-loss policies remain open.
+- SDL3Renderer.poll_events remains the sole native event consumer; its optional simulation callback routes M/G keys without directing mode changes. The capture adapter's injected event pump uses the same consumer during open/read, and selected camera events are routed only while capture is active. Esc/close and Ctrl+C release capture before renderer. The simulated gallery loop polls at most every 100 ms, capture-active loop sleeps 5 ms between reads. Final detection cadence and combined resource usage require measurements.
+- Constructor timing defaults are unchanged; the example can override only the artwork interval and select a profile, with lightweight as its diagnostic default. It uses the existing gallery fit for both modes. No default CLI or SDL2 behavior changes.
+
+Seventeen new tests cover application transitions and simulated key dispatch; native SDL3 dummy integration exercised normal and synthetic failure transitions with real artwork fixtures and synthetic RGBA32 video. All 332 unit tests passed on both Mac Python versions. Physical camera/display testing, performance and automatic proximity detection remain pending.
+
+## Planned Camera-first Motion Experiment (T10)
+
+The user selected motion rather than stationary-person recognition for the initial camera-only detector. Qualifying movement near the screen, approximately 60 cm in the intended configuration, maps to PRESENT; a fresh observation without qualifying motion maps to ABSENT; unavailable observations map to UNKNOWN. The current state machine can use these signals without depending on a particular algorithm. Motion during absence confirmation cancels the pending return; four consecutive seconds without qualifying motion request gallery. Evaluate if the initial one-second entry confirmation responds well to short approaching movements; shorter confirmation or a bounded motion confirmation window can be considered after measurement rather than silently changing the policy.
+
+Start with an isolated experiment consuming frames from the existing capture adapter. Reduce the analysis image (candidate sizes 160×120 and 320×240 when using 4:3 VGA) and evaluate frame-to-frame luminance differences, changed-pixel fraction/area, and a configurable region of interest. Compare near, farther and background movement, stationary scenes, light/exposure changes and small movements. A motion region's apparent size/position can only act as a calibrated distance proxy; a single ordinary RGB view does not independently measure centimeters or identify a moving person. No OpenCV, model or additional hardware is selected for the initial experiment.
+
+Start by measuring an analysis cadence around 3–5 observations per second, analysis time, CPU/RSS and detection errors on Pi 3B+. The sample cadence must remain compatible with the state machine's provisional 0.5-second maximum observation gap; use actual fresh timestamps rather than cached observations. The Zero 2 W remains unverified. If raw frame differencing cannot distinguish useful near motion from distant motion with acceptable error, evaluate other visual cues or a physical range sensor later.
+
+Unlike T11a, real camera detection must acquire frames while the gallery is displayed. In T11, reuse a single live capture source for detection and mirror rendering; measure idle cost, avoid needless conversion/processing where possible, show camera-active status and retain gallery fallback. Do not open a second camera session to detect motion, or shut off the only detection source on returning to gallery. The T11 integration below defines profile switching and session failure policy.
+
+### Initial T10.1 workload implementation
+
+The [diagnostic](../examples/13-motion/README.md) shares GalleryPlayback and SDL3Capture, with pure luminance sampling and comparison helpers in motion.py. It logs changed percentage, bounding rectangle and signed brightness shift; the full image is analyzed initially, with default 20/255 pixel threshold and 5% changed-area candidate threshold (not calibrated). The four workloads keep the artwork visible and vary camera/analysis activity. A diagnostic-only mode selector can request exactly advertised 320×240 at 5 FPS, YUY2 before MJPG; SDL3Capture rejects unadvertised/unsupported selections and validates the negotiated mode. Production auto/lightweight policy remains unchanged. The preview mode is a separate calibration workload. No new dependencies, mode switching or detector interface integration yet. HW-201 reflected-IR obstacle sensor is a possible short-range trigger (published nominal 2–30 cm), not selected for the 60 cm target; see diagnostic references.
+
+### T10.1a — Motion computation optimization
+
+The reference motion.py functions remain the default. Optional motion_numpy.py uses a strided read-only view of the owned RGBA frame, samples the same nearest-neighbor coordinates, computes the weighted luminance in uint16 and signed differences in int16, and reduces the threshold mask for count and inclusive bounds. The optional backend must agree with the reference on sampled bytes and motion statistics at a given resolution. Import only on explicit diagnostic selection; no silent fallback or mandatory dependency. The diagnostic adds 80×60/160×120 choices, separate sampling/comparison timing and maximum host observation gap. The synthetic benchmark uses identical input data independent of camera and display. Neither this change nor reduced analysis resolution establishes distance accuracy or production combined mirror performance.
+
+### T10.2 — Labeled motion calibration
+
+The diagnostic adds a fixed 135-second operator-led sequence while gallery playback stays active. Each scenario has five seconds of preparation and ten seconds of measurement. Numeric-only summaries compare changed fractions, bounds area/center, signed brightness change/coherence and threshold sweep counts; longest continuous positive/negative intervals break on opposite observations or gaps exceeding the current 0.5-second policy. Cross-stage and stale-gap comparisons are excluded from calibration statistics. Gallery-work timing and the count of long observation gaps with intervening gallery work are recorded for investigation, not causal attribution. The recommendation for initial calibration is NumPy 160×120 based on the physical optimization workload. No motion classification, state-machine timing, production configuration, camera profile or dependency changes; thresholds and distance heuristics remain subject to physical evidence. See [calibration procedure](../examples/13-motion/README.md#t102--labeled-calibration-with-gallery-visible).
+
+### Mode-dependent detection policy (T10.2 refinement)
+
+The user favors low-cost targeted motion detection in gallery mode and wider-area, more sensitive motion detection once mirror mode is active. Evaluate a limited central region and/or selected tiles for entry, versus a wider region for maintenance. Dividing the same full frame into tiles alone does not reduce the input pixel count; cropping/sampling fewer pixels or reducing cadence can save analysis work. Camera capture/conversion, native libraries and renderer memory remain separate costs. Keep camera and renderer adapters independent; the application selects a detector policy based on the current mode. Region geometry, sampling dimensions, cadence and thresholds are experimental until measured, and off-center approaches must be tested. Mirror video resolution and frame rate remain independent from detection resolution/cadence.
+
+The intended gallery interval is 5–10 minutes (existing configurable default remains 600 s), not the accelerated diagnostic interval. The user considers rare artwork-change pauses acceptable in normal operation; the measured gap is not a blocking optimization target at this stage. Preserve the fresh-observation rule and restart confirmation after a stale gap rather than treating a cached frame as current. Check occasional overlap with an approaching person and retain recovery behavior; defer threading, preloading and renderer/presentation redesign unless normal-use tests demonstrate a meaningful problem.
+
+### T10.2b — Experimental spatial implementation
+
+Optional NumPy `motion_spatial.py` samples only selected ROI coordinates from owned RGBA frames. Entry uses 2,400 luminance samples (60×40 centered within an 80×60 grid) and 24 tiles of 10×10; maintenance uses 19,200 samples (160×120 full grid) and 48 tiles of 20×20. A tile is active at 20% changed pixels. Entry requires 20% changed ROI and at least four four-connected active tiles; maintenance requires 5% changed ROI and at least one active tile. Raw differences and median signed-offset compensated differences are evaluated on identical pairs with the same 20/255 pixel threshold. Compensation may remove real movement when the foreground dominates and does not model all exposure changes. Geometry, thresholds and compensation are experimental. The paired calibration includes lateral entry and both candidate outcomes; isolated gallery workloads evaluate one profile without the reference. No production detector or capture lifecycle changes; no additional dependency. See [procedure](../examples/13-motion/README.md#t102b--mode-dependent-spatial-candidates).
+
+### T10.2c — Entry threshold and timing experiment
+
+The Entry-only diagnostic reuses compensated spatial statistics and evaluates three changed-area thresholds and two confirmation windows by replaying the existing pure StateMachine on numeric observations after acquisition. Each stage/candidate starts in gallery and reports first hypothetical confirmation, time from first scored observation and positive run duration; no stale observations or cross-stage confirmation. Two explicit frontal approach stages supplement the prior ten-stage sequence. No production policy, Maintenance or actual mode changes; defaults remain evidence-dependent.
+
+### T10.3 — Detector contract and camera motion adapter
+
+`detection.py` defines the small hardware-independent `PresenceObservation` value (PRESENT/ABSENT/UNKNOWN plus host monotonic observation timestamp in integer nanoseconds, with seconds conversion) and `FramePresenceDetector` protocol (`observe(frame, mode=...)` returning an optional fresh observation, and `reset()`). A future non-camera sensor can emit the same normalized observation without implementing the frame-specific interface. Capture and rendering remain outside the detector. The detector reports evidence; the application owns current mode, timing, camera availability and transitions.
+
+`motion_detector.py` implements the frame protocol with lazy optional NumPy spatial backend. The approved provisional defaults are Entry 18% changed ROI with four connected active tiles, Maintenance 5% with one connected active tile, 20/255 pixel threshold and 20% tile threshold, brightness compensation on, 4 Hz analysis with a 500 ms maximum observation gap. Entry remains the 60×40 central ROI of the 80×60 grid; Maintenance is 160×120 full frame. Entry confirmation of 500 ms and exit of four seconds remain separate StateMachine parameters wired in T11; the existing StateMachine default is unchanged. Constructor knobs are validated; no config file changes.
+
+Use the actual owned frame host acquisition timestamp. Duplicate/out-of-order or rate-limited inputs produce None (no fresh evidence), never cached presence. First usable sample, changes of mode/source geometry, or a gap over 500 ms reseed the single luminance baseline and return UNKNOWN. Source dimensions smaller than the analysis grid yield UNKNOWN rather than absence. Cadence remains fixed with missed slots skipped. Capture restart/failure calls reset; lack of new frames and persistent detector loss are composition policies. DetectorError indicates unavailable backend/failed processing; do not treat it as absence. No SDL imports, capture ownership, renderer calls, threads, frame retention beyond a single low-resolution luminance baseline, or production integration. Camera-first motion is not person or metric depth detection. False distant activations remain known from calibration; validate real usage and decide whether additional cues or a range sensor are warranted.
+
+### T11 — Real camera integration (experimental)
+
+`motion_application.py` composes the same GalleryPlayback, InteractiveRenderer, Capture and FramePresenceDetector ports with an independent StateMachine (500 ms Entry, 4 s absence, 500 ms maximum observation gap). The CLI opts in using `--renderer sdl3 --motion`; existing standalone gallery and simulated-presence sessions are unchanged. No new installed dependency beyond NumPy for the motion backend.
+
+- Start artwork playback first. Open one capture via an injected factory. In gallery, prefer native 320×240 YUY2 at 5 FPS; `select_detection_mode` also considers advertised MJPG and bounded modes from 160×120 to 640×480 at 5–15 FPS, choosing minimum pixel throughput after the preferred measured mode. HD is excluded from idle capture. This fallback may increase idle cost or lower detection quality; cameras without an eligible mode remain gallery-only.
+- Only fresh detector observations enter the state machine, with their original monotonic timestamps. None is not absence. On confirmed entry, close the low capture, reset the detector and open the configured mirror profile (auto HD-first policy or lightweight). Preserve the artwork until a new live frame is presented; do not display the detection frame. A single display and sequential camera handles are used; no threads or Python frame queues. Profile changes currently re-enumerate the configured camera index; persistent device identity and automatic hotplug retry are deferred.
+- In mirror mode, analyze the same frames that are rendered using the wider maintenance ROI at up to 4 Hz. On confirmed absence, restore the original artwork with a full new interval before reopening low capture. Detector history never crosses capture sessions.
+- Any CaptureError or DetectorError, or three seconds without frames or without usable (non-UNKNOWN) observations, disables the camera and detector for the remainder of the process. If video was presented, restore the artwork immediately; if mirror startup failed before video was presented, retain the original gallery deadline. Missing NumPy starts gallery-only without opening the camera. Restart is the explicit retry mechanism. Renderer failure remains fatal. Shutdown closes camera before renderer.
+- Log the selected native profile, camera activity (continuous in normal operation except switches), first-frame and first-presentation switch durations, transitions and completed mirror session frame counts/mean FPS. These timings are host measurements, not optical latency or a guarantee of activation within 500 ms including profile change. Camera LED is hardware-dependent. No frame persistence/transmission. The optional bounded duration is checked in the loop, not a hard native-call timeout.
+
+Pi 3B+ physical profile switching and lightweight video with concurrent detection passed (15 FPS); unwanted activation at approximately 120 cm remains unresolved. HD with concurrent detection, resource measurements and cheap UVC/Zero 2 W support remain pending. Use the [T11 validation procedure](../examples/14-motion-integration/README.md).
 
 ## Development and Target Runtime
 

@@ -14,5 +14,9 @@
 | [09-sdl3-gallery](09-sdl3-gallery/README.md) | Native SDL3 gallery adapter checks and comparable SDL2/SDL3 benchmarks. |
 | [10-sdl3-capture](10-sdl3-capture/README.md) | Isolated production capture adapter: automatic mode negotiation, native conversion, owned-frame acquisition and resource measurements. |
 | [11-sdl3-mirror](11-sdl3-mirror/README.md) | Manual mirror using production capture and renderer adapters; native pixel checks and physical camera/display benchmark. |
+| [12-interactive](12-interactive/README.md) | Integrated gallery/mirror transitions with simulated keyboard or timed presence, camera fallback and native synthetic checks. |
+| [13-motion](13-motion/README.md) | Camera-only frame-difference experiment, four gallery workloads and live motion calibration. |
 
-The prototypes are not part of the production entry point (`python -m art_mirror`). See [validation](../docs/validation.md) for results and limitations.
+| [14-motion-integration](14-motion-integration/README.md) | Physical validation procedure for the opt-in real motion application, sequential capture profiles and failure recovery. |
+
+The other prototypes are not part of the production entry point (`python -m art_mirror`). See [validation](../docs/validation.md) for results and limitations.

@@ -62,6 +62,36 @@ class MainTests(unittest.TestCase):
                                      auto_crop_limit_percent=40.0)
         self.assertIs(self.application.call_args.args[1], sdl3.return_value)
 
+    def test_motion_composes_sdl3_and_passes_bounded_duration(self):
+        with patch.object(cli, "SDL3Renderer") as sdl3, patch.object(cli, "MotionDetector") as detector, \
+                patch.object(cli, "MotionApplication") as motion, patch.object(cli, "SDL3Capture") as capture:
+            motion.return_value.run.return_value = 0
+            self.assertEqual(cli.main(self.args("--motion", "--renderer", "sdl3", "--camera", "1",
+                                                "--camera-profile", "lightweight", "--duration", "60")), 0)
+            gallery, renderer, factory, supplied_detector, interval = motion.call_args.args
+            self.assertIs(renderer, sdl3.return_value)
+            self.assertIs(supplied_detector, detector.return_value)
+            self.assertEqual(interval, 2.5)
+            factory(cli.Mode.GALLERY)
+            self.assertIs(capture.call_args.kwargs["mode_selector"], cli.select_detection_mode)
+            self.assertEqual(capture.call_args.args, (cli.CameraProfile.LIGHTWEIGHT, 1))
+            factory(cli.Mode.MIRROR)
+            self.assertIsNone(capture.call_args.kwargs["mode_selector"])
+            motion.return_value.run.assert_called_once_with(60)
+            self.application.assert_not_called()
+
+    def test_missing_numpy_keeps_bounded_gallery_session(self):
+        with patch.object(cli, "SDL3Renderer"), patch.object(cli, "MotionApplication") as motion, \
+                patch.object(cli, "MotionDetector", side_effect=cli.DetectorError("No NumPy")):
+            motion.return_value.run.return_value = 0
+            self.assertEqual(cli.main(self.args("--motion", "--renderer", "sdl3", "--duration", "2")), 0)
+            self.assertIsNone(motion.call_args.args[3])
+            motion.return_value.run.assert_called_once_with(2)
+
+    def test_motion_requires_sdl3(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.main(self.args("--motion"))
+
     def test_invalid_renderer_rejected(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             cli.main(self.args("--renderer", "other"))

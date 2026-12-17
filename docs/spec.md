@@ -6,7 +6,7 @@
 
 Art Mirror is a local digital picture frame for an HDMI monitor. The V0.1 gallery is standalone and requires neither a camera nor an internet connection. Planned future functionality includes an electronic mirror mode with horizontally flipped live video and proximity activation.
 
-Manual SDL3 mirror preview is available separately for validation. Automatic mirror activation, detection, gallery recovery and dedicated startup are requirements for future releases. Implementation and validation evidence is maintained separately in [validation.md](validation.md).
+Manual SDL3 mirror preview and gallery/mirror switching with simulated detection are available separately for validation. Real proximity activation, physical integrated validation and dedicated startup remain pending. Implementation and validation evidence is maintained separately in [validation.md](validation.md).
 
 ## Gallery Requirements
 
@@ -80,12 +80,47 @@ FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-0
 | FR-01 | Local JPEG/PNG image gallery. | Display only the artwork in fullscreen portrait mode, without text or visible UI during normal presentation. Use configurable cover, contain or auto fit without distortion. See AC-G01, AC-G02, AC-G04, AC-G12 and AC-G14. |
 | FR-02 | Automatic playback with configurable random (default) or sequential order, without repeats within a cycle; configurable interval defaulting to 600 s and direct transitions. | Show each artwork once per cycle, start a new cycle at the end and allow playback order and duration to be configured. See AC-G03, AC-G08, AC-G09, AC-G10 and AC-G11. |
 | FR-03 | Live webcam view. | Motion is visible on screen, and raising the right hand appears on the right side of the screen, as in a mirror. |
-| FR-04 | Proximity detection. | A person facing the camera and approaching the calibrated threshold activates mirror mode; a clearly distant person does not. |
-| FR-05 | Return to gallery. | Return to the gallery when the proximity condition is absent for a configurable interval (suggested: 4 s). |
+| FR-04 | Camera-first motion/proximity detection. | Qualifying nearby motion in a calibrated approximate activation zone (target: about 60 cm from the screen) activates mirror mode after confirmation. Experimental camera integration uses 500 ms confirmation after calibration (previous baseline 1 s); configuration UI/JSON is deferred. Distant motion should not normally activate it; exact distance measurement is not required. |
+| FR-05 | Return to gallery. | Return to the gallery after 4 consecutive seconds without qualifying motion (configurable), even if a stationary person remains in view. New qualifying motion resets that interval. Restore the current artwork and begin a new full playback interval without advancing the collection. |
 | FR-06 | Stable mode switching. | Movement around the threshold does not cause rapid switching; use different entry/exit thresholds and temporal confirmation. |
-| FR-07 | Basic failure handling. | In the first release, invalid files do not stop the gallery; log the path and available cause. See AC-G05, AC-G06 and AC-G13. In the camera release, the gallery continues if the camera is unavailable. |
+| FR-07 | Basic failure handling. | In the first release, invalid files do not stop the gallery; log the path and available cause. See AC-G05, AC-G06 and AC-G13. In the camera release, the gallery continues if the camera is unavailable, even if another presence detector reports a nearby person. |
 | FR-08 | Exit during development. | Pressing Esc closes the application and releases the display and, in later releases, the camera if active. See AC-G07. |
 | FR-09 | Dedicated device startup (later phase). | Once configured and rebooted, the device starts the application without intervention or a conventional desktop; a recovery procedure is available. |
+
+## Gallery and Mirror Interaction — Planned Requirements
+
+- Start in gallery mode. Enter mirror mode only after the presence condition is confirmed and live camera video is available.
+- Suspend gallery playback timing on entry to mirror mode and discard the elapsed artwork interval. Preserve the current artwork, playback order and collection progress; mirror frames do not count as artwork changes.
+- On return to gallery mode, restore that artwork and start a full new interval once it is displayed. Do not consume another item merely because of a mode transition. Existing invalid-image recovery applies if the artwork can no longer be displayed.
+- T11 uses the provisional 500 ms presence confirmation selected in T10.2c; the state-machine baseline remains 1 second for other compositions. Confirmation must represent sustained presence, not a single positive sample followed by silence. An observation gap exceeding the provisional configurable 0.5-second limit interrupts confirmation; validate this sampling policy during detector integration.
+- Exit after 4 consecutive seconds without qualifying nearby motion (configurable); a stationary person does not keep the mirror active indefinitely. Each new qualifying motion resets the absence interval. Camera failure bypasses the absence delay: fall back to the gallery. If camera video is unavailable at startup, continue gallery-only operation; a presence sensor alone cannot provide mirror video.
+- Treat detection and video availability independently. Allow future alternative detection sources without changing the mode transition policy. An unavailable detector is not evidence of presence. Unknown observations cancel pending confirmation; T11 disables motion/mirror for the session after three seconds without usable detector evidence or on a detector error, restoring the gallery if needed. A three-second no-frame timeout also triggers gallery fallback. Explicit camera removal/failure takes priority immediately. Restart to retry; automatic reconnection is deferred.
+- No physical sensor, automatic device reconnection, or multi-detector selection algorithm is required for the initial state controller.
+
+### Interaction Acceptance Criteria (planned)
+
+| ID | Scenario | Expected result |
+|---|---|---|
+| AC-M01 | Start with a working camera and qualifying nearby motion. | Remain in gallery until the configured confirmation duration is met; then allow mirror mode. |
+| AC-M02 | Qualifying motion stops before entry confirmation or resumes during absence confirmation. | Cancel the pending transition; no rapid mode toggling. |
+| AC-M03 | Enter mirror mode partway through an artwork interval and later return. | Display the same artwork for a new full interval; normal ordering resumes without consuming items in mirror mode. |
+| AC-M04 | Camera unavailable at startup, or video fails during mirror mode. | Gallery remains active or is restored immediately, regardless of detector output; log the failure at the integration boundary. |
+| AC-M05 | Simulate equivalent presence signals from different detector sources. | Apply the same timing and camera-availability policy without a dependency on the detector implementation. |
+
+### Camera-first motion detection (T10)
+
+- Use the existing USB camera as the only required detection hardware. Additional sensors and static-person recognition remain optional future work.
+- Target an approximate 60 cm activation zone in front of the screen, calibrated in the intended installation. A conventional single RGB camera does not directly provide metric depth; motion area, position and other image cues are heuristic proxies, not a guaranteed 60 cm cutoff.
+- In gallery mode the camera must provide frames for motion detection; reuse the same capture source in mirror mode. Avoid continuous video presentation in gallery mode. Keep frames local and ephemeral, and indicate camera activity. T11 closes and reopens the selected camera sequentially for low-workload detection and higher-quality mirror profiles; never hold two camera sessions. Show the current artwork until a usable mirror frame arrives, then restore it and resume low-workload capture on exit. The camera LED may briefly turn off when reconfiguring.
+- First evaluate lightweight low-resolution frame differencing, changed-area thresholds and an activation region before adding detection libraries or static-person models. Tune motion sensitivity against background movement, lighting changes and small specific movements near the screen. Initial analysis cadence and resolution are experimental, not hardware guarantees.
+
+| ID | Scenario | Expected result |
+|---|---|---|
+| AC-D01 | Move near the screen around the 60 cm calibration distance. | Qualifying motion activates mirror after confirmation. |
+| AC-D02 | Move farther away or outside the activation region. | Avoid unintended activation as far as practical; record false positives and uncertain distance discrimination. |
+| AC-D03 | Stand still or leave after mirror activation. | Return to gallery after four seconds without qualifying motion, including when the person remains stationary. |
+| AC-D04 | Make a new qualifying movement before the four-second timeout. | Reset absence confirmation and retain mirror mode. |
+| AC-D05 | Change room lighting or move in the background. | Evaluate false detections, sensitivity and the limits of the heuristic; no claim of person recognition or exact distance. |
 
 ## Non-Functional Requirements and Pending Validation
 
@@ -102,7 +137,7 @@ FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-0
 - Identity recognition, video recording and surveillance.
 - Generative AI, advanced filters and gesture recognition.
 - Web dashboard, server-based image synchronization or museum APIs.
-- Physical distance sensor (a future alternative if camera-based detection is insufficiently accurate).
+- Physical distance/presence sensors and automatic detector failover (future alternatives; evaluate independently from camera video).
 - Final enclosure design, physical finish and publication.
 
 ## Pending Decisions
@@ -115,7 +150,9 @@ FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-0
 ### Later Releases — Not Blocking the Gallery
 
 - USB camera models, supported formats, actual resolutions and frame rates; validate a representative inexpensive UVC/HD webcam when available and determine the minimum acceptable video profile.
-- Distance thresholds for entering mirror mode and returning to the gallery.
+- Calibrate the approximate 60 cm motion activation zone, sensitivity and confirmation sampling; four seconds without qualifying motion is the approved configurable return default.
+- Evaluate candidate presence sources: camera-based proximity, ToF distance sensor, ultrasonic distance sensor, PIR motion sensor, and mmWave presence radar. Compare stationary-person detection, activation-zone control, latency, CPU/RAM, cost and integration effort before choosing an additional sensor. No hardware selection has been made.
+- Camera/detector reconnection policy and selection of available detection sources when multiple adapters are installed.
 - Device location and lighting.
 - Future interactive mirror settings: allow the user to inspect supported camera resolutions, select an eligible mode manually and compare live previews using a mouse or touchscreen. Automatic selection remains available. Design the settings UI, mode change/recovery behavior, and persistence in a later release; no touch hardware or UI is required by the current gallery or isolated capture adapter.
 
@@ -133,3 +170,5 @@ Requirement changes are recorded in the revision history and reflected in relate
 | 6 | Adaptive image fitting (AC-G14): optional auto mode and configurable estimated cover crop limit, default 40%. |
 | 7 | Future mirror-mode compatibility with inexpensive standard USB webcams, preferably HD, with capability-based capture profiles and representative hardware validation. |
 | 8 | HD-first automatic camera mode selection with lightweight fallback/profile; future manual resolution selection and mouse/touch mirror settings. |
+| 9 | Gallery/mirror timing and current-artwork restoration; configurable presence confirmation, camera-independent detection policy and gallery-only fallback; candidate alternative sensors for later evaluation. |
+| 10 | Camera-first motion activation, approximate 60 cm calibrated zone, four-second inactivity timeout reset by qualifying motion; static presence and additional sensors deferred. |

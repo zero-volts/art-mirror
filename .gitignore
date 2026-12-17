@@ -8,6 +8,7 @@ __pycache__/
 .env
 .env.*
 .DS_Store
+*.log
 images/*
 !images/README.md
 

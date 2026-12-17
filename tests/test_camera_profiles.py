@@ -5,7 +5,7 @@ from itertools import permutations
 import unittest
 
 from art_mirror.capture import CaptureError
-from art_mirror.captures.profiles import CameraMode, CameraProfile, rank_modes, select_mode
+from art_mirror.captures.profiles import CameraMode, CameraProfile, rank_modes, select_mode, select_detection_mode
 
 
 HD = CameraMode(1280, 720, "MJPG", 15, 1)
@@ -101,6 +101,19 @@ class CameraProfileTests(unittest.TestCase):
         self.assertEqual(rank_modes([]), ())
         with self.assertRaises(CaptureError):
             select_mode([])
+
+    def test_detection_prefers_measured_low_rate_raw_mode(self):
+        low = replace(SMALL, fps_numerator=5)
+        tiny = replace(low, width=160, height=120)
+        self.assertIs(select_detection_mode([HD, VGA, tiny, replace(low, encoding="MJPG"), low]), low)
+
+    def test_detection_fallback_bounds_resolution_and_throughput(self):
+        self.assertIs(select_detection_mode([HD, VGA, SMALL]), SMALL)
+        self.assertIs(select_detection_mode([VGA]), VGA)
+
+    def test_detection_rejects_unbounded_or_unsupported_modes(self):
+        with self.assertRaises(CaptureError):
+            select_detection_mode([HD, replace(VGA, fps_numerator=30), replace(VGA, encoding="NV12")])
 
     def test_unknown_profile(self):
         with self.assertRaisesRegex(ValueError, "Unsupported camera profile"):

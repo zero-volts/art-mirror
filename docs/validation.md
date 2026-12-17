@@ -798,6 +798,307 @@ HD-first auto remains the approved policy; lightweight remains the lower-resourc
 
 The full 290-test application suite and 42 additional example tests (5 geometry, 11 gallery benchmark, 5 camera probe, 21 experimental mirror) passed independently on macOS Python 3.13.7 and 3.9.6. Native SDL3 gallery, synthetic YUY2/MJPG capture and manual-video pixel diagnostics passed on both Python versions. The separate SDL2 native dummy gallery regression passed using Python 3.9.6, including invalid-image skip, Escape, rotation, texture limits, contain and adaptive fit. These checks do not open the physical camera or certify a new Pi run. Relative documentation file destinations and whitespace checks also passed.
 
+## T08/T09 — State Machine (2026-12-17)
+
+The state machine was tested independently of SDL, hardware and application timing. The initial focused run failed with ModuleNotFoundError before state_machine.py existed (TDD red phase). After implementation, all 25 state-machine tests passed; the full application suite passed on both local Mac Python versions.
+
+```sh
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p test_state_machine.py -v
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests
+PYTHONPATH=src /opt/homebrew/bin/python3.13 -m unittest discover -s tests
+```
+
+| Check | Result |
+|---|---|
+| Focused tests, Python 3.9.6 | 25 passed |
+| Full application suite, Python 3.9.6 | 315 passed |
+| Full application suite, Python 3.13.7 | 315 passed |
+
+Coverage includes startup, entry at 1 second, exit at 4 seconds, opposing and unknown signals, gaps over the provisional 0.5-second observation limit, configurable timings, repeated timestamps, camera unavailability/failure and fresh confirmation following simulated recovery, repeated cycles, independent instances and invalid inputs. Inputs use explicit simulated monotonic timestamps, not real waits.
+
+AC-M01/02/04/05 are exercised at the isolated policy level only. Restoring an actual artwork and resetting the gallery timer (AC-M03), real detection, prolonged detector loss, camera reconnection, full application fallback and Pi performance remain pending integration. No camera, sensor, display, dependency installation or Raspberry Pi deployment was used for these tests.
+
+## T11a — Integrated Simulated Presence (2026-12-17)
+
+Sixteen new interactive application tests with simulated clock, camera and renderer, plus one SDL3 key-routing test, passed. Full suite: 332 tests on Mac Python 3.9.6 and 3.13.7. Existing native mirror pixel checks passed on Python 3.9.6. The new native dummy/software integration used real JPEG/PNG fixtures and synthetic RGBA32 frames with explicit simulated time; normal mode switching (80 submitted frames) and injected capture failure (20 submitted frames) each restored the same artwork, advanced to the next only after a full interval and released native window/capture resources on both Python versions.
+
+```sh
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests
+PYTHONPATH=src /opt/homebrew/bin/python3.13 -m unittest discover -s tests
+PYTHONPATH=src .venv/bin/python examples/12-interactive/verify_interactive.py
+PYTHONPATH=src /opt/homebrew/bin/python3.13 examples/12-interactive/verify_interactive.py
+PYTHONPATH=src .venv/bin/python examples/11-sdl3-mirror/verify_mirror.py
+```
+
+These checks exercise AC-M03/04 using the integrated composition, including interrupted confirmation, normal repeated sessions, camera-open failure, no-frame timeout, disconnection via event pump/read, invalid restored artwork, gallery-only/empty/single-image behavior, exit and graphics error cleanup. Counts are synthetic, not camera FPS or performance measurements. The test CLI offers a timed presence window for physical SSH testing; see [procedure](../examples/12-interactive/README.md). No real camera, off-desktop display or detector was exercised in these checks. The camera open/close lifecycle, timing and appearance with physical video, Pi camera removal and resource usage remain pending. No automatic camera reconnect in this diagnostic.
+
+### Physical Pi Wayland transition test (user report, 2026-12-17)
+
+The user reported that the integrated gallery/mirror diagnostic worked correctly on Raspberry Pi with the desktop active, except for noticeable lag in mirror mode. No numerical FPS/latency measurements, individual timing/LED checks or logs were supplied. The finding is consistent with earlier fullscreen Wayland preview measurements, where SDL_RenderPresent wall time was approximately 81 ms for VGA YUY2/15, versus approximately 1.9 ms in the later native-mode KMSDRM preview. These were separate earlier experiments; the cause and magnitude of the current lag are not established. Repeat the same T11a schedule and lightweight profile under KMSDRM (native 1600×900, rotation 90) using the documented desktop recovery timer, then compare perceived fluidity and gallery restoration. Physical disconnect and fallback still need validation.
+
+### Physical Pi KMSDRM transition test (user report, 2026-12-17)
+
+Using the matching timed presence window 3–12 s, five-second artwork interval, sequential order and cover fit, the user reported very fluid mirror video without the desktop. SDL3 3.2.10 / SDL_image 3.2.4, KMSDRM/OpenGL, native 1600×900 at 59.97 Hz and rotation 90 were logged, with native output match. C920/V4L2 requested and negotiated 640×480 YUY2 at 15 FPS.
+
+| Log time | Observation |
+|---|---|
+| 12:27:09 | First artwork presented (baby_metal_2026.jpg). |
+| 12:27:12 | Camera requested and effective mode reported. |
+| 12:27:13 | Gallery to mirror transition. |
+| 12:27:25 | Mirror to gallery transition, camera closure and restoration of the same artwork. |
+| 12:27:30 | Next artwork presented (dua_lipa_2025.jpg), five seconds after restoration. |
+| 12:27:36 | Oversized JPEG downscaled from 1920×2644 to 1487×2048 for the 2048 texture limit. |
+
+These logs support the intended timing, artwork restoration and camera lifecycle behavior during a normal physical transition. The final resize log does not by itself establish presentation of the third artwork. The comparison supports direct KMSDRM as the preferred dedicated runtime for this hardware, but the user observation is qualitative; achieved FPS and optical latency were not measured in this integrated session. Final exit status/desktop restoration and physical camera-unavailable/removal fallback remain unconfirmed. No code changes were required.
+
+### Physical Pi KMSDRM camera removal (user report, 2026-12-17)
+
+With the same native 1600×900 at 59.97 Hz, rotation 90, KMSDRM/OpenGL and C920 640×480 YUY2/15 mode, the user ran the longer simulated presence window 3–40 s, 50-second session and five-second artwork interval. The user confirmed correct recovery. The log records:
+
+| Log time | Observation |
+|---|---|
+| 12:30:04 | First artwork (baby_metal_2026.jpg), native output match. |
+| 12:30:07 | Requested/effective camera mode match. |
+| 12:30:08 | Gallery to mirror transition. |
+| 12:30:11 | Selected camera disconnected warning, camera closed, mirror to gallery transition, original artwork restored. |
+| 12:30:16 | Next artwork (dua_lipa_2025.jpg), five seconds after restoration. |
+| 12:30:23 | Oversized JPEG downscaled from 1920×2644 to 1487×2048 and presented (helloween-2026.jpg). |
+| 12:30:28–12:30:53 | Six further artworks presented at five-second intervals, through and beyond the scheduled presence window. |
+
+Removal handling, close, mode transition and restoration were logged within the same one-second timestamp resolution; exact disconnection-to-display latency cannot be inferred. Gallery playback continued without reopening capture despite simulated presence remaining active. The larger interval before the oversized-image presentation includes loading/resizing/presentation, but logs alone do not isolate its cost. The gallery advanced through eight further artwork presentations after restoration and did not report a fatal error. This validates the expected physical removal/fallback policy and normal transition behavior for T11a on the tested Pi/C920 setup. Actual startup without camera, final exit status/desktop restoration, resource measurements, and automatic reconnect remain unverified or deferred. No code changes required.
+
+## T10.1 — Initial motion workload diagnostic (2026-12-17)
+
+Implemented low-resolution luminance sampling respecting RGBA pitch, frame differencing, changed-pixel bounds and signed brightness shift. Fourteen additional tests pass (346 total) on Mac Python 3.9.6 and 3.13.7, including fake diagnostic workload tests, native-mode selection validation and pure image tests. SDL3 dummy/software gallery-only diagnostic completed with synthetic fixtures, two artwork presentations and zero captured frames. No physical capture, motion accuracy, CPU budget or low capture mode support verified by these local tests. See [workload/calibration procedure](../examples/13-motion/README.md). The user found a HW-201 short-range reflected-IR module; published nominal range 2–30 cm is below the desired approximate 60 cm, so no sensor integration or circuit test was performed.
+
+### Physical Pi KMSDRM motion workload comparison (user report, 2026-12-17)
+
+Four separate 60-second runs used the existing Pi 3B+/C920 setup, KMSDRM/OpenGL, native 1600×900 at 59.97 Hz, rotation 90, SDL3 3.2.10/SDL_image 3.2.4, cover and a ten-second artwork interval. Each presented the same six artworks sequentially and downscaled the oversized JPEG as expected. Video preview was disabled. Both requested capture modes negotiated successfully (YUY2); all runs returned summaries.
+
+| Metric | Gallery | Capture | Motion | Low |
+|---|---:|---:|---:|---:|
+| Duration (s) | 60.080 | 60.003 | 60.003 | 60.000 |
+| Native capture | Off | 640×480 / 15 | 640×480 / 15 | 320×240 / 5 |
+| Captured frames | 0 | 890 | 891 | 298 |
+| Capture FPS | 0 | 14.833 | 14.849 | 4.967 |
+| Analysis samples | 0 | 0 | 237 | 236 |
+| Analysis FPS | 0 | 0 | 3.950 | 3.933 |
+| Mean analysis (ms) | — | — | 74.840 | 71.059 |
+| Maximum analysis (ms) | — | — | 124.792 | 127.500 |
+| Mean conversion (ms) | — | 8.138 | 5.794 | 1.503 |
+| Mean copy (ms) | — | 1.628 | 1.401 | 0.343 |
+| CPU (% of one core) | 2.503 | 19.397 | 43.984 | 32.236 |
+| Peak RSS (MiB) | 147.902 | 152.867 | 152.855 | 149.531 |
+| Thermal zone before/after (°C) | 36.476 / 35.400 | 36.476 / 36.476 | 37.014 / 38.628 | 38.628 / 37.552 |
+| Motion-positive comparisons | — | — | 87/236 | 19/235 |
+
+The observed capture-plus-analysis workload increases process CPU by 24.59 percentage points relative to the same VGA capture without analysis; the latter increases CPU by 16.89 points relative to gallery alone. Lowering native capture mode reduces CPU by 11.75 points (26.7% relative), but still consumes 32.24% of one core, above the proposed 15% idle-detection design target. Both analysis modes use identical 160×120 sampling and approach 4 Hz. The measured 71–75 ms mean analysis time alone exceeds the 66.7 ms nominal 15 FPS frame interval, with maxima near 125–128 ms; a sequential mirror integration could therefore impair pacing even though capture-only acquisition counts remain near nominal. Actual queue delay, simultaneous live presentation, minimum system RAM, swap and Zero 2 W performance are unmeasured. Peak RSS includes artwork decode and is not steady-state or system-wide memory. Temperature endpoints did not indicate a large rise during these short sessions; no conclusion about long-term thermal behavior.
+
+Provisional threshold positives were 36.9% (VGA) versus 8.1% (low). Scene motion, distance, timing of movements and lighting were not independently labeled or controlled in the supplied data, so these counts do not establish accuracy, false-positive rates or superiority of one mode. Next: isolate luminance sampling versus pixel comparison timing, evaluate smaller analysis size and optionally vectorized computation against identical synthetic frames, repeat comparable physical tests and perform calibrated near/far/stationary/lighting trials. No algorithm or configuration change made from this report.
+
+## T10.1a — Motion backend optimization (2026-12-17)
+
+The user authorized NumPy installation only in the Mac project virtual environment. NumPy 2.0.2 was installed in .venv (Python 3.9.6); no global or Pi environment changes. The complete suite collected 356 tests: 355 passed and one dependency-absence check skipped in the NumPy-enabled Mac virtual environment; 350 passed and six optional NumPy tests skipped under Mac Python 3.13.7 without NumPy. The optional NumPy backend passed exact reference parity tests, including padded/non-divisible RGBA sampling, extreme RGB and alpha, random/signed differences, threshold boundaries and bounding boxes. The deterministic synthetic benchmark used the same pair of padded 320×240 RGBA frames and 100 iterations per variant:
+
+| Backend | Analysis | Mean sampling (ms) | Mean comparison (ms) | Mean total (ms) | Max total (ms) | Exact parity |
+|---|---|---:|---:|---:|---:|---|
+| Python | 160×120 | 3.805 | 3.672 | 7.476 | 7.878 | yes |
+| Python | 80×60 | 0.968 | 0.915 | 1.884 | 2.055 | yes |
+| NumPy 2.0.2 | 160×120 | 0.239 | 0.027 | 0.266 | 0.358 | yes |
+| NumPy 2.0.2 | 80×60 | 0.067 | 0.015 | 0.082 | 0.093 | yes |
+
+Mac synthetic results only; no capture, renderer, gallery, camera or Pi involved. The percentage changed differs slightly across analysis resolutions (17.552% vs 17.104%), as expected from sampling different coordinates; parity holds between backends at equal resolution, not across resolutions. NumPy is optional, production defaults unchanged. Repeat synthetic parity and the four fixed-low-mode gallery workloads on Pi before choosing a default. The 60 cm activation heuristic remains uncalibrated.
+
+Commands:
+```sh
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests
+PYTHONPATH=src /opt/homebrew/bin/python3.13 -m unittest discover -s tests
+PYTHONPATH=src .venv/bin/python examples/13-motion/benchmark_motion.py --backend both --iterations 100
+```
+
+### Physical Pi KMSDRM optimized motion workloads (user report, 2026-12-17)
+
+Four 60-second low-mode workloads completed on the Pi 3B+/C920 using KMSDRM/OpenGL, SDL3 3.2.10/SDL_image 3.2.4, native 1600×900 at 59.97 Hz, rotation 90, cover, sequential order and a ten-second artwork interval. Each presented six artworks, negotiated native 320×240 YUY2 at 5 FPS and ran without preview. Pixel/changed-area thresholds remained 20/255 and 5%. NumPy version 2.2.4 was available on the Pi.
+
+| Metric | Python 160×120 | Python 80×60 | NumPy 160×120 | NumPy 80×60 |
+|---|---:|---:|---:|---:|
+| Duration (s) | 60.001 | 60.002 | 60.004 | 60.001 |
+| Captured frames | 297 | 298 | 298 | 298 |
+| Capture FPS | 4.950 | 4.966 | 4.966 | 4.967 |
+| Analysis samples | 235 | 235 | 237 | 237 |
+| Analysis FPS | 3.917 | 3.917 | 3.950 | 3.950 |
+| Mean sampling (ms) | 46.247 | 17.342 | 7.248 | 2.821 |
+| Mean comparison (ms) | 27.166 | 10.065 | 1.536 | 0.977 |
+| Mean analysis (ms) | 73.317 | 27.385 | 8.818 | 3.828 |
+| Max analysis (ms) | 153.402 | 53.173 | 15.941 | 5.722 |
+| Max analysis observation gap (ms) | 1152.346 | 1056.452 | 984.455 | 980.968 |
+| Mean conversion (ms) | 1.500 | 2.136 | 2.484 | 2.820 |
+| Mean copy (ms) | 0.339 | 0.422 | 0.471 | 0.504 |
+| CPU (% of one core) | 32.882 | 16.006 | 9.460 | 8.093 |
+| Peak RSS (MiB) | 149.449 | 149.465 | 159.164 | 159.160 |
+| Thermal zone before/after (°C) | 36.476 / 37.552 | 37.552 / 37.014 | 37.552 / 36.476 | 37.014 / 35.938 |
+| Motion-positive comparisons | 59/234 | 114/234 | 9/236 | 99/236 |
+
+Both NumPy configurations satisfy the provisional below-15%-of-one-core CPU target in these specific short gallery workloads; Python at 80×60 narrowly misses it. At 160×120 NumPy lowers observed CPU by 23.42 percentage points (71.2% relative) and mean analysis time by a factor of 8.31, at approximately 9.72 MiB additional peak process RSS. Between NumPy resolutions, the CPU difference is only 1.37 points and peak RSS is nearly identical. Recommend NumPy 160×120 for initial calibration to preserve spatial detail; compare 80×60 for detection accuracy before selecting production defaults. Python remains a dependency-free reference. These separate live scenes are not accuracy/parity tests: positive counts cannot establish sensitivity, false positives or distance. The Pi synthetic benchmark output was not supplied; exact deterministic parity was verified on Mac only.
+
+All maximum host observation gaps exceeded the state machine's provisional 500 ms limit, including both optimized variants (about 1 s). Gallery image loading/presentation may contribute, but the logs do not isolate the cause. Near/far calibration and observation-gap instrumentation should precede integration; do not replay stale observations or relax the gap limit solely to pass a test. No combined mirror-mode performance, optical latency, long-run memory/thermal stability, system-wide memory/swap, Zero 2 W performance or desktop restoration was established by this report. Production defaults remain unchanged. See the [repeatable workload procedure](../examples/13-motion/README.md#optimization-comparison).
+
+## T10.2 — Labeled motion calibration diagnostic (2026-12-17)
+
+Added the opt-in 135-second guided gallery workload, numeric per-stage statistics, threshold sweep at fixed pixel threshold, longest continuous positive/negative observation runs, gallery work timing and counts of gaps exceeding 500 ms with/without intervening gallery work (the latter can be derived by subtraction). Six new unit/fake-clock integration tests cover preparation and stage boundaries, empty bounds, threshold inclusivity, run breaks on opposite/stale observations, all nine stages and simulated slow gallery work/stale comparison exclusion. Full suite: 362 tests collected, 361 passed/one skipped in Mac Python 3.9.6 .venv with NumPy, 356 passed/six skipped in Mac Python 3.13.7 without NumPy. No real camera or physical calibration was performed. User-reported stage adherence, results, actual sensitivity and timing gaps on target hardware are pending. See [procedure](../examples/13-motion/README.md#t102--labeled-calibration-with-gallery-visible). No production defaults changed.
+
+### Physical Pi KMSDRM labeled calibration (user report, 2026-12-17)
+
+The operator completed the nine prompted stages and reported attempting to follow the instructions as closely as possible, with possible deviations in some stages. The Pi 3B+/C920 negotiated 320×240 YUY2/5; SDL3 3.2.10 / SDL_image 3.2.4, KMSDRM/OpenGL, native 1600×900 at 59.97 Hz, rotation 90, cover, 10-second gallery interval, NumPy 2.2.4, 160×120 analysis at target 4 Hz, pixel threshold 20 and provisional changed-area threshold 5%. No video preview or mode switching. 135.001 s elapsed, 14 artwork presentations, 673 captured frames (4.985 FPS), 534 analysis samples (3.956 FPS), 514 total comparisons including preparation, 246 total positives. Mean sampling/comparison/analysis times 7.039/1.512/8.540 ms, maximum analysis 11.503 ms. Mean conversion/copy 2.467/0.463 ms. CPU 9.657% of one core (meets provisional below-15% workload goal), peak RSS 159.699 MiB, thermal-zone endpoints both 36.476 °C. No long-run or combined mirror-mode conclusions.
+
+| Stage | Comparisons | Median changed (%) | P90 changed (%) | Positive counts at 2/5/10/15/20% | Longest positive/negative run at 5% (s) |
+|---|---:|---:|---:|---|---|
+| Empty | 39 | 1.79 | 2.59 | 16/0/0/0/0 | 0 / 9.601 |
+| Far motion (120 cm) | 35 | 15.13 | 27.86 | 35/35/31/18/10 | 8.199 / 0 |
+| Near motion (60 cm) | 39 | 24.30 | 42.75 | 39/38/36/29/26 | 5.602 / 0 |
+| Near still | 39 | 2.50 | 3.11 | 26/0/0/0/0 | 0 / 9.603 |
+| Near small motion | 39 | 10.29 | 15.45 | 38/29/21/4/1 | 1.430 / 0.404 |
+| Close motion (30 cm) | 39 | 45.53 | 76.76 | 39/39/37/36/32 | 9.596 / 0 |
+| Background motion | 39 | 2.30 | 17.53 | 26/10/6/6/2 | 2.402 / 6.999 |
+| Lighting | 39 | 3.71 | 28.31 | 32/17/13/13/11 | 2.001 / 3.001 |
+| Empty again | 39 | 1.46 | 2.33 | 11/0/0/0/0 | 0 / 9.403 |
+
+A 5% threshold separates the stationary/empty stages from deliberate near motion in this session (all 117 stationary/empty comparisons negative), and the recorded 9.603-second near-still negative run is compatible with the four-second exit policy if it occurred in mirror mode. But far motion was positive on every scored comparison, and background and lighting scenes each sustained positive runs exceeding the one-second entry confirmation. These are provisional stage-level observations; no actual activation, precise distance, accuracy or generalization claim. The wider threshold sweep shows that 15–20% reduces positives from far motion but also discards many small near movements; lighting changes still exceed 20% on 11/39 comparisons. Run lengths at alternate thresholds are not known from aggregate counts.
+
+Bounding rectangle area alone is unreliable: median area 78.65% at 120 cm versus 87.50% at 60 cm and 98.75% at 30 cm, but 50.38% for near-still and 61.07% for final empty despite very few changed pixels. Isolated changed pixels inflate the global rectangle. Median brightness coherence for the lighting stage (0.076) is below near motion (0.221), with near and close motion sometimes reaching 0.841 and 0.964; a simple coherence threshold is not a demonstrated lighting discriminator. Potentially examine spatial distribution using active tiles, central region and local brightness-compensated differences, and compare same-input candidate statistics. Consider separate entry/maintain thresholds only after evidence and evaluate state-machine semantics independently; do not change production defaults yet.
+
+There were two host analysis gaps above 500 ms; both coincided with intervening gallery work. Maximum gap 1006.341 ms, mean/max gallery work 226.381/960.356 ms. One scored far-motion stage skipped a stale interval; the other gap was outside scored comparisons. Gallery work is implicated by coincidence and similar maximum magnitude, but not isolated as the sole cause. The gap affects confirmation continuity even though average analysis is fast. Investigate image loading/preparation and scheduling separately, without accepting stale observations or adding threads prematurely. Physical calibration collected; T10.2 tuning/confirmation remains open. No production changes, exact distance estimation, physical Zero 2 W test or desktop restoration confirmation from this report.
+
+## T10.2b — Spatial motion candidates (2026-12-17)
+
+Implemented an optional NumPy ROI sampler, tile activity and four-connected grouping, experimental entry/maintenance policies and raw versus median signed-offset compensated differences. Eleven added tests with NumPy: padded-frame ROI parity against a full sampled crop, stationary/uniform illumination change, localized motion plus additive light shift, disconnected changes, diagonal adjacency, lateral motion outside the entry ROI (intentionally missed by entry but found by full profile), signed extremes, invalid sample size, paired identical-frame workload/extended lateral stage, isolated workload without reference evaluation, and stale interval exclusion across all candidates. Complete suite: 373 tests collected; 372 passed/one skipped with NumPy in the project Mac virtual environment, 356 passed/17 skipped without NumPy in Mac Python 3.13.7. Synthetic results are not physical detection accuracy or Pi performance. The entry sample count is 2,400 versus 19,200 (87.5% less sample storage), not a prediction of process RAM/CPU or actual mirror performance. No new production dependencies, defaults or state changes. Physical paired calibration (150 s, 600 s gallery interval) and two isolated 60 s gallery workloads pending. See [procedure](../examples/13-motion/README.md#t102b--mode-dependent-spatial-candidates).
+
+### Physical Pi spatial comparison — partial console log (user report, 2026-12-17)
+
+The user supplied the tail of the first paired calibration because terminal scrollback truncated the start. The entire maintenance profile and reference stage summaries are available; the entry profile is missing except for an unlabeled tail, so no entry results are inferred. The summary reports 598 maintenance samples, 578 comparisons (including preparation), mean maintenance sampling/comparison 7.875/4.549 ms; 39 scored pairs per each of ten stages. Overall paired workload: CPU 15.217% of one core, peak RSS 121.969 MiB, mean/max analysis 26.387/30.545 ms, mean conversion/copy 3.088/0.530 ms, temperature 36.476 to 35.938 °C. Zero observation gaps over 500 ms, maximum gap 404.116 ms; gallery work mean/max 235.586 ms. Start-of-run metadata is missing; the reported profile matches the experiment, but physical negotiation and elapsed time cannot be independently verified from this excerpt. The paired CPU includes three analyses; its peak memory and CPU are not directly comparable to the prior frequent-artwork workload or a real mirror session.
+
+| Scenario | Reference positives | Maintenance raw/compensated positives | Maintenance raw/compensated longest negative run (s) |
+|---|---:|---|---|
+| Empty | 1 | 1/1 | 9.202/9.202 |
+| Far motion | 30 | 30/30 | 0.402/0.402 |
+| Near motion | 37 | 37/37 | 0/0 |
+| Near still | 5 | 5/4 | 5.000/5.396 |
+| Near small motion | 28 | 28/28 | 0.799/0.799 |
+| Close motion | 36 | 36/36 | 0.203/0.203 |
+| Background motion | 12 | 12/9 | 4.800/7.002 |
+| Lighting | 3 | 3/3 | 8.801/8.801 |
+| Lateral near | 35 | 35/34 | 0.399/0.801 |
+| Empty again | 1 | 1/1 | 9.198/9.198 |
+
+Compensated maintenance preserves the near/close/small-motion positive counts here, reduces background positives by three and still-scene positives by one, and loses one lateral positive. At 5% threshold, compensation still permits a 2.000 s background-positive run; lighting positives last at most 0.398 s. Near-still negative run exceeds 4 s while near-small-motion negative run is under 1 s. Evidence is encouraging for maintenance; no actual state transitions or entry discrimination demonstrated. Obtain full paired log (tee to a file outside repository) and isolated workload summaries before deciding on profiles. No code changes from partial report.
+
+### Physical Pi spatial comparison — complete repeat (user report, 2026-12-17)
+
+The complete log is a new 150.001-second session (16:50:23 start), distinct from the earlier partial report. Pi 3B+/C920, native 320×240 YUY2/5, SDL3 3.2.10/SDL_image 3.2.4, native KMSDRM/OpenGL 1600×900 at 59.97 Hz, rotation 90, NumPy 2.2.4, one artwork presentation at 600-second interval. All ten stages returned 39 scored comparisons each. 748 frames (4.987 FPS), 599 samples (3.993 FPS), 579 comparisons including preparation. CPU 15.608% of one core, peak RSS 122.000 MiB, mean/max total analysis 27.341/31.880 ms, mean conversion/copy 3.085/0.537 ms. Max observation gap 406.298 ms, zero gaps >500 ms, only gallery work 231.172 ms. Thermal-zone endpoints 37.552/36.476 °C. Entry sampling/comparison averaged 1.727/2.346 ms; maintenance 8.353/4.486 ms. Timing includes both raw and compensated comparison within each candidate; total paired CPU includes the reference and both candidates. No direct isolated CPU/RSS conclusion from this run.
+
+| Stage | Reference positives | Entry raw/compensated positives | Entry compensated longest positive (s) | Maintenance raw/compensated positives | Maintenance compensated longest negative (s) |
+|---|---:|---|---:|---|---:|
+| Empty | 4 | 0/0 | 0 | 4/4 | 6.797 |
+| Far motion | 36 | 0/0 | 0 | 36/36 | 0.197 |
+| Near motion | 34 | 10/10 | 0.599 | 34/34 | 0 |
+| Near still | 1 | 0/0 | 0 | 1/1 | 9.196 |
+| Near small motion | 26 | 1/1 | 0 | 26/26 | 0.400 |
+| Close motion | 31 | 18/16 | 1.002 | 31/31 | 0.199 |
+| Background motion | 9 | 1/0 | 0 | 9/9 | 7.198 |
+| Lighting | 5 | 2/2 | 0.201 | 5/5 | 8.197 |
+| Lateral near | 35 | 21/21 | 1.400 | 35/35 | 0.199 |
+| Empty again | 0 | 0/0 | 0 | 0/0 | 9.398 |
+
+Entry compensation suppresses one background positive and two close-motion positives. No scored far or empty positives; lighting positives were too brief for either proposed one-second or 0.5-second confirmation. However ordinary 60 cm motion longest positive run was 0.599 s, insufficient at one second; close/lateral runs meet one second in this trial. A 0.5 s entry confirmation would be compatible with the recorded near-motion run without qualifying any of the labeled negative-stage runs in this particular trial, not proof of real activation timing. Entry compensated median/max changed ROI: far 11.33/18.75%, near 17.75/31.63%, close 16.25/41.92%, lateral 21.50/50.67%. Reducing threshold may improve sensitivity but overlaps with far motion; exact run lengths at alternative thresholds cannot be recovered from summary statistics. Recommend paired sweep of entry thresholds (e.g., 15/18/20%) and confirmation windows (0.5/1 s) on identical observations before default selection. Maintenance retains a 9.196 s still negative interval and only 0.400 s small-motion negative interval; background/lighting remain limitations, particularly for sustaining mode. Compensated and raw maintenance counts are identical across all stages in this repeat. Real approaches, actual transitions, other lighting/placement, isolated workloads and Zero 2 W remain pending. No production changes.
+
+### Physical Pi spatial profiles — isolated workload measurements (user report, 2026-12-17)
+
+Two separate 60-second gallery workloads completed on the Pi 3B+/C920, SDL3 3.2.10/SDL_image 3.2.4, native KMSDRM/OpenGL 1600×900 at 59.97 Hz, rotation 90, native 320×240 YUY2/5, NumPy 2.2.4, one artwork presentation per run with the 600-second interval. No preview, reference or other profile executed; both raw and compensated candidate comparisons were measured within each run.
+
+| Metric | Entry | Maintenance |
+|---|---:|---:|
+| Duration (s) | 60.001 | 60.001 |
+| Sampled pixels | 2400 | 19200 |
+| Captured frames | 297 | 298 |
+| Capture FPS | 4.950 | 4.967 |
+| Analysis samples | 238 | 239 |
+| Analysis FPS | 3.967 | 3.983 |
+| Comparisons | 237 | 238 |
+| Profile mean sampling (ms) | 1.885 | 8.886 |
+| Profile mean comparison (ms) | 2.317 | 4.671 |
+| Total mean analysis (ms) | 4.306 | 13.680 |
+| Max analysis (ms) | 5.106 | 15.733 |
+| Max observation gap (ms) | 403.612 | 404.083 |
+| Gaps over 500 ms | 0 | 0 |
+| Initial gallery work (ms) | 222.991 | 222.817 |
+| Mean capture conversion (ms) | 3.147 | 3.105 |
+| Mean copy (ms) | 0.572 | 0.536 |
+| CPU (% of one core) | 6.817 | 10.302 |
+| Peak RSS (MiB) | 121.941 | 122.059 |
+| Thermal-zone before/after (°C) | 37.014 / 36.476 | 37.552 / 36.476 |
+| Raw/compensated positives | 27/25 | 39/39 |
+| Compensated longest positive run (s) | 0.604 | 6.403 |
+| Compensated longest negative run (s) | 17.005 | 18.401 |
+
+Both meet the provisional <15% of one core idle-detection target on the tested hardware. Entry reduces observed process CPU by 3.49 percentage points (33.8% relative) and total mean analysis time by 68.5% (3.18× speedup) versus Maintenance; peak process RSS is effectively identical in these tests. This supports mode-dependent computation rather than further idle CPU optimization. Camera conversion/copy, renderer and shared library/storage costs remain, explaining why an 87.5% smaller sample does not produce proportional process-wide savings. No stale gaps were observed with the normal gallery interval in these short tests; no recurring artwork changes within them. Unlabeled and differing scenes preclude interpreting positive counts as accuracy or comparing candidate sensitivity. Actual concurrent mirror video at HD/VGA, real transitions, long-run system memory/swap, Zero 2 W compatibility, and desktop restoration are not established by this report. Next: evaluate candidate entry thresholds and short confirmation on identical labeled observations, then choose policies and integrate. No algorithm or production configuration changes made.
+
+## T10.2c — Entry threshold and confirmation sweep (2026-12-17)
+
+Implemented opt-in Entry-only 180-second calibration with six same-observation candidate configurations, two explicit frontal approach trials and compact scored stage output. Replays actual StateMachine separately per case, stopping at the first simulated confirmation. Five additional local tests cover exact threshold/time boundaries, stale/opposite/disconnected resets, first confirmation retention, no-data stages, and full fake-clock Entry-only workload excluding preparation. Full suite: 378 collected; 377 passed / one skipped with NumPy in Mac project venv, 360 passed / 18 skipped without NumPy on Mac Python 3.13.7. No physical test or selected production thresholds yet. See [procedure](../examples/13-motion/README.md#t102c--entry-threshold-and-confirmation-sweep).
+
+### Physical Pi Entry sweep (user report, 2026-12-17)
+
+Complete 180.000-second KMSDRM/OpenGL run on Pi 3B+/C920, SDL3 3.2.10/SDL_image 3.2.4, native 1600×900 at 59.97 Hz, rotation 90, native 320×240 YUY2/5, NumPy 2.2.4, Entry-only 2,400 samples, 4 Hz target, one artwork at 600-second interval. 898 captured frames (4.989 FPS), 719 analyzed samples (3.994 FPS), 695 comparisons including preparation; all twelve stages provided 39 scored comparisons, no stale gaps. CPU 7.065% of one core, peak RSS 122.020 MiB, mean/max total analysis 4.393/6.249 ms, mean sampling/comparison 1.968/2.478 ms, max observation gap 404.576 ms, gallery work 223.015 ms, thermal endpoints 36.476/35.400 °C. Performance remains within the proposed idle budget.
+
+First hypothetical confirmation relative to the first scored observation (seconds; — means not confirmed). All six policies independently replay the same numeric observations and start in gallery for each stage. Values below rounded, not actual arrival/optical latency.
+
+| Stage | 15% / 500 ms | 15% / 1 s | 18% / 500 ms | 18% / 1 s | 20% / 500 ms | 20% / 1 s |
+|---|---:|---:|---:|---:|---:|---:|
+| Empty | — | — | — | — | — | — |
+| Far motion | 1.598 | 8.597 | 8.399 | 8.597 | 8.399 | 8.597 |
+| Near motion | 0.602 | — | 0.602 | — | 0.602 | — |
+| Near still | — | — | — | — | — | — |
+| Near small motion | 0.999 | 1.403 | 0.999 | 1.403 | 0.999 | 1.403 |
+| Close motion | 1.403 | 9.402 | 1.403 | 9.402 | 6.402 | 9.402 |
+| Background motion | — | — | — | — | — | — |
+| Lighting | 0.597 | — | — | — | — | — |
+| Lateral near | 1.000 | 1.404 | 1.000 | 1.404 | 1.000 | 1.404 |
+| Approach front 1 | 1.001 | 1.400 | 1.001 | 1.400 | 1.001 | 1.400 |
+| Approach front 2 | 0.596 | — | 0.596 | — | 0.596 | — |
+| Empty again | — | — | — | — | — | — |
+
+500 ms candidates confirm all six near/movement scenarios (including near-small-motion primarily relevant to maintenance); one-second candidates miss ordinary near movement and frontal approach 2. Every candidate confirms the prolonged 120 cm motion in this session, unlike the earlier paired repeat where Entry 20% had zero far positives. 15%/500 ms also confirms the lighting stage. 18%/500 ms and 20%/500 ms both confirm the same scenarios in this run, with one undesired far confirmation each; 18% confirmed close motion at 1.403 s versus 6.402 s at 20%. Recommend 18%/500 ms as provisional experimental entry parameters for user-reviewed integration, retaining four-second maintenance and detector-independent fallback. The recommendation favors responsiveness, not calibrated metric distance or an accepted false-activation rate. Do not claim AC-D02/05 passed; thresholds alone do not robustly discriminate distance. Test normal-use real transitions, revisit visual cues or optional range sensor if false triggers prove unacceptable. Physical Zero 2 W, full video workload, actual transition latency and system memory/swap remain pending. No production parameter changes made by this report.
+
+## T10.3 — Motion detector contract (2026-12-17)
+
+Implemented `detection.py` and `motion_detector.py` after user approval of provisional 18% Entry / 500 ms confirmation. Sixteen additional automated tests cover normalized observation timestamps, invalid constructor settings, missing optional backend, first-frame UNKNOWN, positive and negative synthetic motion, uniform light compensation and optional raw comparison, fixed cadence and duplicate/out-of-order filtering, mode/geometry changes, stale-gap reset and exact boundary, explicit stream reset, too-small input, backend failure and reseed, calibrated profile selection, and a synthetic complete gallery-to-mirror-to-gallery StateMachine sequence (500 ms entry, four seconds exit; no real renderer/camera). Full suite: 394 tests collected, 393 passed/one skipped with NumPy in Mac project venv; 363 passed/31 skipped without NumPy on Mac Python 3.13.7. Existing application, capture/render adapters, state-machine default and gallery defaults unchanged. No physical validation of this new adapter, actual transition latency, camera lifecycle or 60 cm accuracy; proceed to T11 design/integration with these limitations.
+
+## T11 — Real motion integration (2026-12-17)
+
+Implemented the opt-in motion application and detection-mode ranking with the approved provisional parameters. Twenty additional tests cover bounded profile selection, CLI wiring and missing NumPy, exclusive sequential capture lifecycle, actual NumPy detector transitions on synthetic video frames, interrupted confirmation/maintenance, preservation of artwork and timing, startup/open/read/no-frame/unknown/no-observation/detector failures, failed return to low capture, quit cleanup and fatal renderer errors. Full Mac project venv suite: 414 collected, 413 passed / 1 skipped; Mac Python 3.13 without NumPy: 382 passed / 32 skipped. Native SDL3 dummy/software CLI with intentionally unavailable camera index 999 presented the first JPEG, logged camera failure and closed camera; no live camera or physical graphics were exercised. No Pi deployment or dependency installs performed.
+
+Physical test pending: KMSDRM with C920, low capture to lightweight then auto mirror, repeated approaches/stillness, distance/lighting false positives, reconfiguration times, actual presented FPS, unplug and no-camera startup, desktop restoration. See [T11 procedure](../examples/14-motion-integration/README.md). Resource and optical latency acceptance, cheap webcam and Pi Zero 2 W support remain unverified. Failure recovery intentionally latches gallery-only until process restart.
+
+### Physical integrated lightweight KMSDRM session (reported 2026-12-17)
+
+Raspberry Pi 3B+, C920, native 1600×900 KMSDRM/OpenGL output, rotation 90, SDL 3.2.10 / SDL_image 3.2.4, 30-second sequential gallery interval. User confirmed good visual quality, fluid mirror video without noticeable lag, and correct transitions in both directions. Native detection mode was 320×240 YUY2/5 and mirror mode was 640×480 YUY2/15 throughout. Logs contain three confirmed gallery-to-mirror entries, two completed mirror-to-gallery returns, two restorations of the original artwork, and final camera closure. The third mirror session ended with the application; no completed-session FPS is reported for it.
+
+| Measurement | Entry 1 | Entry 2 | Entry 3 |
+|---|---:|---:|---:|
+| Profile switch to first mirror frame (ms) | 742.1 | 741.8 | 743.2 |
+| Profile switch to first presentation (ms) | 760.2 | 753.9 | 753.7 |
+| Completed mirror session duration (s) | 25.79 | 10.26 | — |
+| Presented frames | 387 | 154 | — |
+| Reported mean mirror FPS | 15.00 | 15.00 | — |
+
+Initial/return gallery first-frame times: 804.7, 648.5 and 860.0 ms. Switch-to-first-presentation averages 755.9 ms across the three entries; this excludes motion confirmation and arrival/analysis sampling delay and is not optical latency. No failure reported in the supplied excerpt. The gallery did not remain active for a full configured interval between these mirror sessions, so the physical next-artwork deadline was not established by this run. CPU/RSS/temperature, exact inactivity timing, real camera removal/startup failure in this composition, desktop recovery, and HD with concurrent analysis remain pending.
+
+**Distance acceptance failed:** user reports mirror activation when approaching to approximately 120 cm, consistent with T10.2c's far-motion false positives. The logs do not distinguish which individual entries occurred at each distance. AC-D02 remains open; interpreting motion coverage as physical distance is not reliable. Do not mark T11 fully accepted. Preserve the working integration and evaluate a separate proximity cue in a labeled low-resolution experiment before modifying the entry decision; compare near and far approaches using identical calibration conditions. No threshold or runtime behavior change made by recording this result.
+
+### Pre-commit checkpoint review (2026-12-17)
+
+Re-ran the full automated suite on Mac: 413 passed / 1 skipped (414 collected) in the NumPy-enabled project environment, and 382 passed / 32 skipped (414 collected) with Python 3.13 without NumPy. All 42 additional example unit tests passed; native SDL3 dummy/software simulated normal and camera-failure transitions passed, restoring the same artwork and full interval. Git diff whitespace check passed. Removed generated caches, macOS metadata and the obsolete test-directory placeholder; log files are excluded from Git. Updated README runtime requirements and status to match the physical lightweight evidence. No runtime behavior, detector defaults, or physical deployment changed in this review. The distance false-positive limitation remains open.
+
 ## Pending Validation
 
 - [x] Integrated gallery with cover fit and physical portrait HDMI presentation under KMSDRM (rotation 90°).

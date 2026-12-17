@@ -235,14 +235,17 @@ class SDL3Renderer:
             return RendererEvent.NONE
         return self._handle_event(event)
 
-    def poll_events(self, camera_handler) -> RendererEvent:
-        """Single nonblocking SDL event consumer for mirror composition."""
+    def poll_events(self, camera_handler, *, simulation_handler=None) -> RendererEvent:
+        """Single event consumer; optionally route simulated presence keys."""
         self._require_ready()
         sdl = self._sdl
         event = native.Event()
         while sdl.SDL_PollEvent(C.byref(event)):
             if native.SDL_EVENT_CAMERA_DEVICE_ADDED <= event.type <= native.SDL_EVENT_CAMERA_DEVICE_DENIED:
                 camera_handler(event.type, event.camera.which)
+            elif (simulation_handler is not None and event.type == native.SDL_EVENT_KEY_DOWN
+                  and event.key.scancode in (native.SDL_SCANCODE_M, native.SDL_SCANCODE_G)):
+                simulation_handler(event.key.scancode == native.SDL_SCANCODE_M)
             elif self._handle_event(event) is RendererEvent.QUIT:
                 return RendererEvent.QUIT
         return RendererEvent.NONE

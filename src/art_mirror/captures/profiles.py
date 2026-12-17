@@ -103,3 +103,25 @@ def select_mode(
             "requires YUY2 or MJPG at 10–15 FPS within the profile resolution limits"
         )
     return ranked[0]
+
+
+def select_detection_mode(modes: Iterable[CameraMode]) -> CameraMode:
+    """Prefer the measured 320x240/5 raw mode; otherwise bound idle workload.
+
+    Cameras with no suitable low-rate mode may use an advertised VGA-or-smaller
+    mode up to 15 FPS. Never silently open HD for continuous idle detection.
+    """
+    eligible = []
+    for mode in modes:
+        fps = mode.fps
+        if (160 <= mode.width <= 640 and 120 <= mode.height <= 480
+                and mode.encoding in _SUPPORTED_ENCODINGS
+                and fps is not None and 5 <= fps <= 15):
+            exact = (mode.width, mode.height, fps) == (320, 240, 5)
+            # Choose minimum pixel throughput after the measured exact mode.
+            eligible.append(((not exact, mode.width * mode.height * fps,
+                              _encoding_rank(mode), fps, mode.width, mode.height,
+                              mode.colorspace, mode.fps_numerator, mode.fps_denominator), mode))
+    if not eligible:
+        raise CaptureError("No supported low-workload detection mode (YUY2/MJPG, 5–15 FPS, up to VGA)")
+    return min(eligible, key=lambda entry: entry[0])[1]

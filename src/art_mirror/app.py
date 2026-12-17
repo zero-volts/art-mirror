@@ -24,10 +24,9 @@ class Application:
         *,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._gallery = gallery
         self._renderer = renderer
-        self._interval_seconds = interval_seconds
         self._clock = clock
+        self._playback = GalleryPlayback(gallery, renderer, interval_seconds, clock)
 
     def run(self) -> int:
         """Return 0 on quit, 1 on renderer failure, or 130 on Ctrl+C."""
@@ -70,6 +69,34 @@ class Application:
         return math.ceil(wait_seconds * 1000)
 
     def _show_next(self) -> Optional[float]:
+        return self._playback.show_next()
+
+
+class GalleryPlayback:
+    """Share artwork presentation and timing between application sessions."""
+
+    def __init__(self, gallery: Gallery, renderer: Renderer, interval_seconds: float,
+                 clock: Callable[[], float]) -> None:
+        self._gallery = gallery
+        self._renderer = renderer
+        self._interval_seconds = interval_seconds
+        self._clock = clock
+
+    def restore(self) -> Optional[float]:
+        """Restore the last artwork without consuming another selection."""
+        current = self._gallery.current
+        if current is not None:
+            try:
+                self._renderer.present_image(current)
+            except InvalidImageError as error:
+                logger.warning("Restored image unavailable: %s | %s", current, error)
+                self._gallery.mark_current_invalid()
+            else:
+                logger.info("Image restored: %s", current)
+                return self._clock() + self._interval_seconds
+        return self.show_next()
+
+    def show_next(self) -> Optional[float]:
         """Try candidates until success, or disable changes if none remain."""
         while True:
             candidate = self._gallery.next_candidate()

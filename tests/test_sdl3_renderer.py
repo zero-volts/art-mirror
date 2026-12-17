@@ -394,6 +394,30 @@ class SDL3RendererTests(unittest.TestCase):
         handler.assert_called_once_with(0x1401, 55)
         self.sdl.SDL_WaitEventTimeout.assert_not_called()
 
+    def test_poll_routes_simulation_keys_only_when_enabled(self):
+        self.adapter.initialize()
+        handler, simulation = Mock(), Mock()
+
+        def events():
+            keys = iter((n.SDL_SCANCODE_M, n.SDL_SCANCODE_G, n.SDL_SCANCODE_ESCAPE))
+            def poll(pointer):
+                try:
+                    key = next(keys)
+                except StopIteration:
+                    return False
+                pointer._obj.key.type = n.SDL_EVENT_KEY_DOWN
+                pointer._obj.key.scancode = key
+                return True
+            return poll
+
+        self.sdl.SDL_PollEvent.side_effect = events()
+        self.assertEqual(self.adapter.poll_events(handler, simulation_handler=simulation),
+                         RendererEvent.QUIT)
+        self.assertEqual([call.args for call in simulation.call_args_list], [(True,), (False,)])
+        handler.assert_not_called()
+        self.sdl.SDL_PollEvent.side_effect = events()
+        self.assertEqual(self.adapter.poll_events(handler), RendererEvent.QUIT)
+
     def test_redraw_video_retains_flip(self):
         self.adapter.initialize()
         self.set_texture_size(4, 4)

@@ -2,7 +2,7 @@
 
 Art Mirror repurposes an old or unused HDMI monitor as a standalone digital picture frame for artwork and photographs. It is designed for Raspberry Pi and other resource-constrained devices.
 
-The current gallery is standalone. A manual SDL3 mirror preview is also available using the same production capture/rendering adapters. Automatic proximity activation and gallery/mirror transitions are not implemented yet.
+The default gallery is standalone. A manual SDL3 mirror preview and an integrated gallery/mirror diagnostic with simulated presence use the production capture/rendering adapters. An experimental camera-motion integration has been tested on Raspberry Pi 3B+; proximity discrimination and dedicated deployment validation remain pending.
 
 ## Features
 
@@ -15,7 +15,8 @@ The current gallery is standalone. A manual SDL3 mirror preview is also availabl
 - Manual mirrored live video with reusable streaming textures, automatic HD-first camera selection and a lightweight capture profile.
 - Explicit 90° or 270° rotation for landscape outputs.
 - Invalid image handling, a black screen when no images are available, and console logging.
-- Modular Python implementation with 290 unit tests.
+- Experimental motion-driven gallery/mirror switching, low-rate idle capture, same-artwork restoration and gallery-only recovery on camera/detector failure.
+- Modular Python implementation with automated tests, including optional NumPy backend tests.
 
 ## Platforms
 
@@ -23,7 +24,7 @@ The current gallery is standalone. A manual SDL3 mirror preview is also availabl
 |---|---|
 | Raspberry Pi 3B+ · 64-bit Raspberry Pi OS | Gallery operation verified under the Wayland desktop. |
 | macOS ARM64 | SDL2 Cocoa/Metal graphics verified; SDL3 native dummy/software gallery and mirror checks passed. SDL3 live camera preview remains pending. |
-| Raspberry Pi 3B+ · KMSDRM | Gallery and manual mirror tested at 1600×900 with 90° rotation; 30-minute gallery benchmark and VGA/HD mirror runs passed. Dedicated startup and integrated camera-removal recovery remain pending. |
+| Raspberry Pi 3B+ · KMSDRM | Gallery and manual mirror tested at 1600×900 with 90° rotation; 30-minute gallery benchmark and VGA/HD manual mirror runs passed. Real-motion lightweight transitions verified at 15 FPS, but distant motion can still activate the mirror. Dedicated startup and real-motion camera-removal recovery remain pending. |
 | Raspberry Pi Zero 2 W · 512 MB | Minimum design target; physical testing pending. |
 
 ## Installation
@@ -44,7 +45,9 @@ sudo apt update
 sudo apt install --no-install-recommends python3-sdl2 libsdl2-2.0-0 libsdl2-image-2.0-0
 ```
 
-For the optional SDL3 evaluation, install native SDL3 and SDL3_image 3.2 or newer (Homebrew packages `sdl3 sdl3_image` on Mac, APT runtime packages `libsdl3-0 libsdl3-image0` on Raspberry Pi OS Trixie). No additional Python package is needed. Install only the runtime required by the selected adapter, or keep both available for separate benchmark processes. See [SDL3 gallery evaluation](examples/09-sdl3-gallery/README.md) and [manual mirror guide](examples/11-sdl3-mirror/README.md).
+For the optional SDL3 evaluation, install native SDL3 and SDL3_image 3.2 or newer (Homebrew packages `sdl3 sdl3_image` on Mac, APT runtime packages `libsdl3-0 libsdl3-image0` on Raspberry Pi OS Trixie). No additional Python package is needed for SDL3 gallery or manual mirror operation. Install only the runtime required by the selected adapter, or keep both available for separate benchmark processes. See [SDL3 gallery evaluation](examples/09-sdl3-gallery/README.md) and [manual mirror guide](examples/11-sdl3-mirror/README.md).
+
+The optional real-motion mode requires NumPy in the Python environment running Art Mirror. On macOS use `.venv/bin/python -m pip install numpy`; on Raspberry Pi OS use `sudo apt install --no-install-recommends python3-numpy` with system Python. Gallery and manual mirror do not require NumPy.
 
 Use each platform's native libraries. Do not transfer virtual environments or binaries between macOS and Linux.
 
@@ -92,7 +95,11 @@ CLI options:
 --config PATH           JSON file (default: config.json)
 --windowed              Development window instead of fullscreen
 --rotation {0,90,270}   Clockwise fullscreen rotation (default: 0)
---renderer {sdl2,sdl3}  Graphics adapter (default: sdl2; sdl3 under evaluation)
+--renderer {sdl2,sdl3}  Graphics adapter (default: sdl2)
+--motion                Experimental camera-driven mirror (requires sdl3)
+--camera INDEX          Camera index (default: 0)
+--camera-profile PROFILE  auto (default) or lightweight for mirror capture
+--duration SECONDS      Optional bounded motion session
 --help                  CLI help
 ```
 
@@ -109,17 +116,43 @@ PYTHONPATH=src python3 examples/11-sdl3-mirror/run_mirror.py \
 
 Use `--profile auto` for HD-first selection or `--profile lightweight` for a VGA-limited resource profile. Camera formats are selected from native advertised capabilities (currently MJPG or YUY2 at 10–15 FPS). The mirror does not save or transmit frames. The separate preview exits after the requested duration or on Escape/Ctrl+C; it does not switch back to the gallery. See the [manual mirror guide](examples/11-sdl3-mirror/README.md) for Raspberry Pi SSH and KMSDRM execution, desktop recovery and performance measurements.
 
+### Integrated SDL3 mode switching (development)
+
+```bash
+PYTHONPATH=src python3 examples/12-interactive/run_interactive.py \
+  --profile lightweight --interval 5 --presence-window 3 12 --duration 27
+```
+
+The simulated presence window permits an SSH-controlled transition test without a local keyboard. Omit it for M/G keyboard simulation. The single renderer restores the previous artwork and restarts the gallery timer after mirror mode; camera failure returns to gallery. See the [integrated diagnostic](examples/12-interactive/README.md). Native synthetic checks and physical Pi 3B+ KMSDRM simulated transitions, including camera removal, passed. The normal gallery CLI is unchanged.
+
+### Camera-driven mirror (experimental)
+
+With SDL3, SDL3_image and NumPy available, opt in to real motion detection:
+
+```bash
+PYTHONPATH=src python3 -m art_mirror --renderer sdl3 --motion --windowed \
+  --camera-profile lightweight --duration 90
+```
+
+Gallery mode uses a low-workload camera profile. Confirmed motion switches to live mirror video; four seconds without qualifying motion restore the previous artwork. Use `--camera-profile auto` (default) for the HD-first mirror policy. The camera stays active across normal gallery/mirror operation except during sequential profile changes. Motion is a heuristic, not a precise distance or person detector; the physical test reported unwanted activation around 120 cm. Missing camera/detector or a runtime capture failure leaves the gallery active until restart. No frames are stored or transmitted. See the [physical integration procedure](examples/14-motion-integration/README.md). Default gallery behavior is unchanged.
+
 ## Architecture
 
 Single-process application with separated responsibilities and a backend-independent rendering port.
 
 ```mermaid
 flowchart LR
-    Main["CLI / Config"] --> App["Application"]
+    Main["CLI / Config"] --> App["Gallery or Motion Application"]
     Main --> Catalog["Catalog"]
     Catalog --> Gallery["Gallery"]
-    App --> Gallery
-    App --> Renderer["Renderer"]
+    App --> Playback["GalleryPlayback"]
+    Playback --> Gallery
+    Playback --> Renderer["Renderer"]
+    App --> Renderer
+    App --> State["StateMachine (motion)"]
+    App --> Detector["FramePresenceDetector (motion)"]
+    App --> Capture["Capture (motion)"]
+    Capture --> Camera["SDL3Capture / USB camera"]
     Renderer --> SDL["SDLRenderer or SDL3Renderer"]
     SDL --> Geometry["Geometry"]
     SDL --> Display["HDMI"]
@@ -133,7 +166,7 @@ The gallery does not depend on SDL, the graphics system or the clock. The select
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-The unit tests use the Python standard library and do not require SDL or a display. Additional native tests are documented in [examples](examples/README.md). The [integrated Linux benchmark](examples/04-gallery-benchmark/README.md) measures playback stability, process CPU and memory, and system memory/swap without modifying the production application.
+The unit tests use the Python standard library and do not require SDL or a display. NumPy-dependent tests are skipped when NumPy is not installed. Additional native tests are documented in [examples](examples/README.md). The [integrated Linux benchmark](examples/04-gallery-benchmark/README.md) measures playback stability, process CPU and memory, and system memory/swap without modifying the production application.
 
 ## Documentation
 
@@ -151,7 +184,7 @@ The unit tests use the Python standard library and do not require SDL or a displ
 1. Local gallery: implementation and basic operation verified.
 2. Integrated validation: dedicated mode, HDMI orientation, memory, CPU and stability.
 3. Manual mirror mode: SDL3 capture and horizontally flipped presentation tested on Pi 3B+; integrated removal and broader platform validation pending.
-4. Proximity interaction and state machine.
+4. Experimental proximity interaction: real-motion integration tested; refine near/far discrimination and validate resource usage.
 5. Standalone deployment, recovery and physical design.
 
 ## License
