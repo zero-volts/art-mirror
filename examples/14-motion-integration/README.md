@@ -1,12 +1,12 @@
 # T11 — Camera-driven gallery and mirror validation
 
-This opt-in test uses the actual production CLI with NumPy motion detection.
+This procedure exercises the current OpenCV detector with the actual CLI. See [OpenCV validation](../15-opencv/README.md#instrumented-absdiff-validation) for detailed timing diagnostics.
 It does not use keyboard or synthetic presence. No camera images are saved.
 The normal gallery remains the default when `--motion` is omitted.
 
 ## Raspberry Pi 3B+ — dedicated output via SSH
 
-From the project root, confirm SDL3, SDL3_image and NumPy are already available.
+From the project root, confirm SDL3, SDL3_image, NumPy and OpenCV are already available.
 Save desktop work and keep SSH connected. Follow the [existing recovery procedure](../11-sdl3-mirror/README.md#pi-direct-screen-benchmark). Schedule the recovery timer before stopping the desktop:
 
 ```bash
@@ -32,7 +32,8 @@ env -u DISPLAY -u WAYLAND_DISPLAY \
   SDL_VIDEODRIVER=kmsdrm SDL_KMSDRM_DEVICE_INDEX=0 SDL_RENDER_DRIVER=opengl \
   SDL_CAMERA_DRIVER=v4l2 PYTHONPATH=src \
   timeout --signal=INT --kill-after=5s 110s \
-  python3 -m art_mirror --renderer sdl3 --motion \
+  .venv/bin/python -m art_mirror --renderer sdl3 --motion --detector opencv-absdiff \
+    --foreground-percent 65 --motion-diagnostics \
     --camera 0 --camera-profile lightweight --rotation 90 --duration 90 \
   2>&1 | tee ~/art-mirror-t11-lightweight.log
 ```
@@ -70,6 +71,17 @@ sudo systemctl stop art-mirror-restore-motion.timer
 Repeat with a fresh verified timer for `--camera-profile auto` and a separate log
 if lightweight succeeds. HD performance with live analysis is not yet verified.
 
+## Foreground calibration
+
+The fixed-reference absdiff detector requires an empty view until
+`Background reference ready` (about seven seconds). The selected initial
+threshold is 65% based on the Pi 3B+ / C920 installation. Compare measured
+120, 100, 80, 60 and 40 cm scenarios with `--foreground-percent N` if
+recalibrating. Keep camera position and lighting fixed; use a fresh
+recovery timer for every run. The gate measures connected image area,
+not distance. After a stationary timeout, verify that no immediate
+reactivation occurs and that new movement or retreat/reapproach works.
+
 ## Failure scenarios (separate runs)
 
 - Unplug the camera while mirror is visible: expect gallery restoration immediately
@@ -80,7 +92,7 @@ if lightweight succeeds. HD performance with live analysis is not yet verified.
   (e.g. 999) to test deterministic startup failure.
 - Test a cheaper webcam when available: record advertised and effective profiles.
   Low capture falls back to eligible native modes up to VGA/15 FPS. Unsupported
-  formats/rates, opening failures and missing NumPy safely disable motion.
+  formats/rates, opening failures and missing OpenCV or NumPy safely disable motion.
 - Check desktop recovery and the camera LED after shutdown.
 
 All tests concern physical responsiveness and behavior; exact 60 cm range,

@@ -11,8 +11,6 @@ from art_mirror.interactive import InteractiveQuit
 from art_mirror.motion_application import MotionApplication
 from art_mirror.state_machine import Mode, Presence
 from test_interactive import Clock, FakeRenderer
-from test_motion_detector import HAS_NUMPY, frame as synthetic_frame
-from art_mirror.motion_detector import MotionDetector
 
 
 class FakeDetector:
@@ -82,10 +80,10 @@ class MotionApplicationTests(unittest.TestCase):
 
         self.renderer.present_frame = record
 
-    def run_session(self, duration=14, interval=5):
+    def run_session(self, duration=14, interval=5, **kwargs):
         app = MotionApplication(
             self.gallery, self.renderer, lambda mode: SessionCapture(self, mode),
-            self.detector, interval, pump=self.pump, clock=self.clock, sleep=self.clock.sleep,
+            self.detector, interval, pump=self.pump, clock=self.clock, sleep=self.clock.sleep, **kwargs,
         )
         return app.run(duration)
 
@@ -106,6 +104,20 @@ class MotionApplicationTests(unittest.TestCase):
         self.assertIsNone(self.active)
         self.assertEqual(self.renderer.events[-2:], ["camera_close", "renderer_close"])
         self.assertGreaterEqual(self.detector.resets, 4)
+
+    def test_diagnostics_does_not_change_switches_and_summarizes_session(self):
+        import json
+        with self.assertLogs("art_mirror.motion_diagnostics", level="INFO") as logs:
+            self.assertEqual(self.run_session(diagnostics=True), 0)
+        self.assertEqual(self.opened(), [Mode.GALLERY, Mode.MIRROR, Mode.GALLERY])
+        self.assertEqual([p for p, _ in self.renderer.art], [self.paths[0], self.paths[0], self.paths[1]])
+        summary = json.loads(logs.output[-1].split("Motion diagnostics summary: ", 1)[1])
+        self.assertEqual(summary["entries_confirmed"], 1)
+        self.assertEqual(summary["entries_presented"], 1)
+        self.assertIn("gallery", summary["phases"])
+        self.assertIn("mirror", summary["phases"])
+        self.assertIn("switch_to_mirror", summary["phases"])
+        self.assertIn("switch_to_gallery", summary["phases"])
 
     def test_motion_in_mirror_restarts_absence_confirmation(self):
         self.detector.observe_presence = lambda mode: (
@@ -181,24 +193,43 @@ class MotionApplicationTests(unittest.TestCase):
         self.assertEqual(self.run_session(), 0)
         self.assertEqual(self.renderer.events[-2:], ["camera_close", "renderer_close"])
 
-    @unittest.skipUnless(HAS_NUMPY, "Optional NumPy unavailable")
-    def test_actual_detector_drives_switches_from_synthetic_pixels(self):
-        self.detector = MotionDetector()
+    def test_opencv_models_drive_real_gate_switches(self):
+        from test_opencv_detector import HAS_OPENCV, scene
+        from art_mirror.opencv_detector import OpenCVBackgroundDetector, OPENCV_DETECTORS
+        if not HAS_OPENCV:
+            self.skipTest("Optional OpenCV unavailable")
 
         def read(capture):
-            # Alternate a foreground patch while approaching; then hold still.
             self.clock.sleep(0.245)
             ms = round(self.clock() * 1000)
-            moving = ms < 2000 and (ms // 250) % 2 == 1
+            foreground = (150 if (ms // 250) % 2 else 10) if 8000 <= ms < 11000 else 80
             width = 160 if capture.mode is Mode.GALLERY else 320
             height = 120 if capture.mode is Mode.GALLERY else 240
-            return synthetic_frame(ms, width=width, height=height, motion=moving)
+            return scene(ms, foreground=foreground, large=ms >= 9000, width=width, height=height)
 
-        with patch.object(SessionCapture, "read_frame", read):
-            self.assertEqual(self.run_session(duration=10, interval=30), 0)
-        self.assertEqual(self.opened(), [Mode.GALLERY, Mode.MIRROR, Mode.GALLERY])
-        self.assertEqual(set(self.frame_widths), {320})
-        self.assertEqual([p for p, _ in self.renderer.art], [self.paths[0]] * 2)
+        for backend in OPENCV_DETECTORS:
+            with self.subTest(backend=backend):
+                self.setUp()
+                self.detector = OpenCVBackgroundDetector(backend=backend)
+                with patch.object(SessionCapture, "read_frame", read):
+                    self.assertEqual(self.run_session(duration=18, interval=30,
+                                                     initial_detector_timeout_seconds=12), 0)
+                self.assertEqual(self.opened(), [Mode.GALLERY, Mode.MIRROR, Mode.GALLERY])
+                self.assertGreaterEqual(self.renderer.frames[0], 9.5)
+                self.assertEqual(set(self.frame_widths), {320})
+                self.assertEqual([p for p, _ in self.renderer.art], [self.paths[0]] * 2)
+
+    def test_initial_calibration_grace_does_not_extend_no_frame_watchdog(self):
+        self.no_frames = lambda mode: True
+        self.assertEqual(self.run_session(duration=8, initial_detector_timeout_seconds=12), 0)
+        closed = [t for action, _, t in self.events if action == "close"]
+        self.assertAlmostEqual(closed[0], 3, delta=0.2)
+
+    def test_initial_calibration_grace_expires_on_unknown(self):
+        self.detector.observe_presence = lambda mode: Presence.UNKNOWN
+        self.assertEqual(self.run_session(duration=15, initial_detector_timeout_seconds=12), 0)
+        closed = [t for action, _, t in self.events if action == "close"]
+        self.assertAlmostEqual(closed[0], 12, delta=0.2)
 
     def test_second_gallery_open_failure_does_not_restore_twice(self):
         self.fail_open = lambda mode: mode is Mode.GALLERY and self.opened().count(mode) > 1

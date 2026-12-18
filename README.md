@@ -16,7 +16,7 @@ The default gallery is standalone. A manual SDL3 mirror preview and an integrate
 - Explicit 90° or 270° rotation for landscape outputs.
 - Invalid image handling, a black screen when no images are available, and console logging.
 - Experimental motion-driven gallery/mirror switching, low-rate idle capture, same-artwork restoration and gallery-only recovery on camera/detector failure.
-- Modular Python implementation with automated tests, including optional NumPy backend tests.
+- Modular Python implementation with automated tests, including optional OpenCV detector tests.
 
 ## Platforms
 
@@ -47,7 +47,7 @@ sudo apt install --no-install-recommends python3-sdl2 libsdl2-2.0-0 libsdl2-imag
 
 For the optional SDL3 evaluation, install native SDL3 and SDL3_image 3.2 or newer (Homebrew packages `sdl3 sdl3_image` on Mac, APT runtime packages `libsdl3-0 libsdl3-image0` on Raspberry Pi OS Trixie). No additional Python package is needed for SDL3 gallery or manual mirror operation. Install only the runtime required by the selected adapter, or keep both available for separate benchmark processes. See [SDL3 gallery evaluation](examples/09-sdl3-gallery/README.md) and [manual mirror guide](examples/11-sdl3-mirror/README.md).
 
-The optional real-motion mode requires NumPy in the Python environment running Art Mirror. On macOS use `.venv/bin/python -m pip install numpy`; on Raspberry Pi OS use `sudo apt install --no-install-recommends python3-numpy` with system Python. Gallery and manual mirror do not require NumPy.
+Camera-driven mode requires NumPy and OpenCV in the Python environment running Art Mirror. Use a platform-local environment with the headless OpenCV binding; see the [installation and smoke test guide](examples/15-opencv/README.md). Gallery and manual mirror do not require either package.
 
 Use each platform's native libraries. Do not transfer virtual environments or binaries between macOS and Linux.
 
@@ -97,6 +97,9 @@ CLI options:
 --rotation {0,90,270}   Clockwise fullscreen rotation (default: 0)
 --renderer {sdl2,sdl3}  Graphics adapter (default: sdl2)
 --motion                Experimental camera-driven mirror (requires sdl3)
+--detector MODE         opencv-absdiff (default with --motion), opencv-mog2, opencv-knn
+--foreground-percent N  Connected foreground area limit (default: 65)
+--motion-diagnostics    Opt-in entry timing and per-mode resource summary
 --camera INDEX          Camera index (default: 0)
 --camera-profile PROFILE  auto (default) or lightweight for mirror capture
 --duration SECONDS      Optional bounded motion session
@@ -127,14 +130,16 @@ The simulated presence window permits an SSH-controlled transition test without 
 
 ### Camera-driven mirror (experimental)
 
-With SDL3, SDL3_image and NumPy available, opt in to real motion detection:
+With SDL3, SDL3_image, NumPy and OpenCV available, opt in to camera-driven detection:
 
 ```bash
-PYTHONPATH=src python3 -m art_mirror --renderer sdl3 --motion --windowed \
+PYTHONPATH=src .venv/bin/python -m art_mirror --renderer sdl3 --motion --windowed \
   --camera-profile lightweight --duration 90
 ```
 
-Gallery mode uses a low-workload camera profile. Confirmed motion switches to live mirror video; four seconds without qualifying motion restore the previous artwork. Use `--camera-profile auto` (default) for the HD-first mirror policy. The camera stays active across normal gallery/mirror operation except during sequential profile changes. Motion is a heuristic, not a precise distance or person detector; the physical test reported unwanted activation around 120 cm. Missing camera/detector or a runtime capture failure leaves the gallery active until restart. No frames are stored or transmitted. See the [physical integration procedure](examples/14-motion-integration/README.md). Default gallery behavior is unchanged.
+Gallery mode uses a low-workload camera profile. Keep the view empty for approximately seven seconds at startup. Confirmed foreground evidence switches to live mirror video; four seconds without qualifying motion restore the previous artwork. Use `--camera-profile auto` (default) for the HD-first mirror policy. The camera stays active across normal gallery/mirror operation except during sequential profile changes. Foreground size is a heuristic, not a precise distance or person detector. Distance calibration and the revised OpenCV pipeline require physical validation. Missing camera/detector or a runtime capture failure leaves the gallery active until restart. No frames are stored or transmitted. See the [physical integration procedure](examples/14-motion-integration/README.md). Default gallery behavior is unchanged.
+
+The default `opencv-absdiff` detector uses OpenCV for grayscale conversion, resizing, brightness-corrected differences, binary masks, connected regions and mirror motion. Entry evaluates foreground on every fresh gallery sample, including slow approaches. After mirror timeout, a stationary foreground cannot immediately reopen mirror: the detector rearms after clearing the zone or requires new sustained movement. The experimental `opencv-mog2` and `opencv-knn` selectors use native adaptive foreground masks with the same OpenCV pipeline. The default connected foreground threshold is 65%, selected after the Pi 3B+/C920 trials; use `--foreground-percent N` to recalibrate for another installation. Older custom detectors have been removed. No automatic detector fallback is used. The standalone gallery needs neither NumPy nor OpenCV. See [live validation](examples/15-opencv/README.md#instrumented-absdiff-validation).
 
 ## Architecture
 
@@ -166,7 +171,7 @@ The gallery does not depend on SDL, the graphics system or the clock. The select
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-The unit tests use the Python standard library and do not require SDL or a display. NumPy-dependent tests are skipped when NumPy is not installed. Additional native tests are documented in [examples](examples/README.md). The [integrated Linux benchmark](examples/04-gallery-benchmark/README.md) measures playback stability, process CPU and memory, and system memory/swap without modifying the production application.
+The unit tests use the Python standard library and do not require SDL or a display. OpenCV-dependent tests are skipped when OpenCV or NumPy is not installed. Additional native tests are documented in [examples](examples/README.md). The [integrated Linux benchmark](examples/04-gallery-benchmark/README.md) measures playback stability, process CPU and memory, and system memory/swap without modifying the production application.
 
 ## Documentation
 

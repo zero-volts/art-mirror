@@ -94,7 +94,7 @@ FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-0
 - On return to gallery mode, restore that artwork and start a full new interval once it is displayed. Do not consume another item merely because of a mode transition. Existing invalid-image recovery applies if the artwork can no longer be displayed.
 - T11 uses the provisional 500 ms presence confirmation selected in T10.2c; the state-machine baseline remains 1 second for other compositions. Confirmation must represent sustained presence, not a single positive sample followed by silence. An observation gap exceeding the provisional configurable 0.5-second limit interrupts confirmation; validate this sampling policy during detector integration.
 - Exit after 4 consecutive seconds without qualifying nearby motion (configurable); a stationary person does not keep the mirror active indefinitely. Each new qualifying motion resets the absence interval. Camera failure bypasses the absence delay: fall back to the gallery. If camera video is unavailable at startup, continue gallery-only operation; a presence sensor alone cannot provide mirror video.
-- Treat detection and video availability independently. Allow future alternative detection sources without changing the mode transition policy. An unavailable detector is not evidence of presence. Unknown observations cancel pending confirmation; T11 disables motion/mirror for the session after three seconds without usable detector evidence or on a detector error, restoring the gallery if needed. A three-second no-frame timeout also triggers gallery fallback. Explicit camera removal/failure takes priority immediately. Restart to retry; automatic reconnection is deferred.
+- Treat detection and video availability independently. Allow future alternative detection sources without changing the mode transition policy. An unavailable detector is not evidence of presence. Unknown observations cancel pending confirmation; T11 disables motion/mirror for the session after three seconds without usable detector evidence or on a detector error, restoring the gallery if needed. The optional T11.1a.1 fixed-background experiment allows up to 12 seconds for initial usable evidence while calibrating an empty scene; later evidence timeouts remain three seconds. A three-second no-frame timeout also triggers gallery fallback. Explicit camera removal/failure takes priority immediately. Restart to retry; automatic reconnection is deferred.
 - No physical sensor, automatic device reconnection, or multi-detector selection algorithm is required for the initial state controller.
 
 ### Interaction Acceptance Criteria (planned)
@@ -102,7 +102,7 @@ FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-0
 | ID | Scenario | Expected result |
 |---|---|---|
 | AC-M01 | Start with a working camera and qualifying nearby motion. | Remain in gallery until the configured confirmation duration is met; then allow mirror mode. |
-| AC-M02 | Qualifying motion stops before entry confirmation or resumes during absence confirmation. | Cancel the pending transition; no rapid mode toggling. |
+| AC-M02 | Qualifying entry evidence stops before confirmation or movement resumes during absence confirmation. | Cancel the pending transition; no rapid mode toggling. |
 | AC-M03 | Enter mirror mode partway through an artwork interval and later return. | Display the same artwork for a new full interval; normal ordering resumes without consuming items in mirror mode. |
 | AC-M04 | Camera unavailable at startup, or video fails during mirror mode. | Gallery remains active or is restored immediately, regardless of detector output; log the failure at the integration boundary. |
 | AC-M05 | Simulate equivalent presence signals from different detector sources. | Apply the same timing and camera-availability policy without a dependency on the detector implementation. |
@@ -116,11 +116,12 @@ FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-0
 
 | ID | Scenario | Expected result |
 |---|---|---|
-| AC-D01 | Move near the screen around the 60 cm calibration distance. | Qualifying motion activates mirror after confirmation. |
+| AC-D01 | Move near the screen around the 60 cm calibration distance. | Qualifying nearby foreground evidence activates mirror after confirmation, including a slow approach. |
 | AC-D02 | Move farther away or outside the activation region. | Avoid unintended activation as far as practical; record false positives and uncertain distance discrimination. |
 | AC-D03 | Stand still or leave after mirror activation. | Return to gallery after four seconds without qualifying motion, including when the person remains stationary. |
 | AC-D04 | Make a new qualifying movement before the four-second timeout. | Reset absence confirmation and retain mirror mode. |
 | AC-D05 | Change room lighting or move in the background. | Evaluate false detections, sensitivity and the limits of the heuristic; no claim of person recognition or exact distance. |
+| AC-D06 | Stay stationary after mirror returns to gallery, then retreat and reapproach or resume qualifying movement. | Avoid immediate stationary retrigger; allow a new confirmed entry. |
 
 ## Non-Functional Requirements and Pending Validation
 
@@ -172,3 +173,5 @@ Requirement changes are recorded in the revision history and reflected in relate
 | 8 | HD-first automatic camera mode selection with lightweight fallback/profile; future manual resolution selection and mouse/touch mirror settings. |
 | 9 | Gallery/mirror timing and current-artwork restoration; configurable presence confirmation, camera-independent detection policy and gallery-only fallback; candidate alternative sensors for later evaluation. |
 | 10 | Camera-first motion activation, approximate 60 cm calibrated zone, four-second inactivity timeout reset by qualifying motion; static presence and additional sensors deferred. |
+| 11 | Camera-driven mode defaults to the independent OpenCV absdiff detector. Entry uses calibrated foreground coverage rather than requiring consecutive large frame differences; mirror maintenance remains movement-based. Rearm prevents stationary retriggering. The foreground threshold is configurable. |
+| 12 | Consolidate detection on OpenCV and remove custom Python/NumPy algorithms and exclusive tests/examples. Select 65% default connected foreground area after Pi 3B+/C920 trials. Separate stability and minimum hardware validation remain open. |

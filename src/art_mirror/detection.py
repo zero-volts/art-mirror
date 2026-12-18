@@ -13,6 +13,7 @@ class PresenceObservation:
 
     presence: Presence
     observed_at_ns: int
+    reason: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.presence, Presence):
@@ -37,5 +38,5 @@ class FramePresenceDetector(Protocol):
         ...
 
     def reset(self) -> None:
-        """Discard history on camera close/reopen, failure or session restart."""
+        """Discard temporal evidence on camera restart; compatible scene calibration may persist."""
         ...

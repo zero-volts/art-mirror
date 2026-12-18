@@ -60,11 +60,22 @@ class StateMachine:
         self._mode = Mode.GALLERY
         self._confirmation_started: Optional[float] = None
         self._last_update: Optional[float] = None
+        self._last_confirmation_reset_reason: Optional[str] = None
 
     @property
     def mode(self) -> Mode:
         """The currently requested presentation mode."""
         return self._mode
+
+    @property
+    def confirmation_started_at(self) -> Optional[float]:
+        """Read-only start of the current uninterrupted confirmation."""
+        return self._confirmation_started
+
+    @property
+    def last_confirmation_reset_reason(self) -> Optional[str]:
+        """Reason an existing confirmation was interrupted by the last update."""
+        return self._last_confirmation_reset_reason
 
     def update(self, presence: Presence, *, camera_available: bool, now: float) -> Mode:
         """Apply a fresh observation and return the requested mode.
@@ -81,13 +92,18 @@ class StateMachine:
         if not isinstance(camera_available, bool):
             raise ValueError("camera_available must be a bool")
 
+        self._last_confirmation_reset_reason = None
         # A stale confirmation cannot be completed by a single later sample.
         if self._last_update is not None and now > self._last_update + self._max_gap:
+            if self._confirmation_started is not None:
+                self._last_confirmation_reset_reason = "observation_gap"
             self._confirmation_started = None
         self._last_update = now
 
         # Video failure overrides both detection and confirmation timing.
         if not camera_available:
+            if self._confirmation_started is not None:
+                self._last_confirmation_reset_reason = "camera_unavailable"
             self._mode = Mode.GALLERY
             self._confirmation_started = None
             return self._mode
@@ -98,6 +114,8 @@ class StateMachine:
             required, delay, target = Presence.ABSENT, self._absence_seconds, Mode.GALLERY
 
         if presence is not required:
+            if self._confirmation_started is not None:
+                self._last_confirmation_reset_reason = presence.value
             self._confirmation_started = None
         elif self._confirmation_started is None:
             self._confirmation_started = now

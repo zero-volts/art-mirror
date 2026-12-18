@@ -12,6 +12,7 @@ from .gallery import Gallery
 from .interactive import (InteractiveQuit, InteractiveRenderer, CAMERA_POLL_SECONDS,
                           FRAME_TIMEOUT_SECONDS, GALLERY_POLL_SECONDS)
 from .renderer import RendererError
+from .motion_diagnostics import MotionDiagnostics
 from .state_machine import Mode, Presence, StateMachine
 
 LOG = logging.getLogger(__name__)
@@ -26,14 +27,20 @@ class MotionApplication:
         capture_factory: Callable[[Mode], Capture], detector: Optional[FramePresenceDetector],
         interval_seconds: float, *,
         pump: Callable[[Optional[Capture]], None],
+        initial_detector_timeout_seconds: float = DETECTOR_TIMEOUT_SECONDS,
+        diagnostics: bool = False,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
+        if not math.isfinite(initial_detector_timeout_seconds) or initial_detector_timeout_seconds < DETECTOR_TIMEOUT_SECONDS:
+            raise ValueError("Initial detector timeout must be finite and at least three seconds")
+        self._initial_detector_timeout = initial_detector_timeout_seconds
         self._renderer = renderer
         self._capture_factory = capture_factory
         self._detector = detector
         self._pump = pump
         self._clock, self._sleep = clock, sleep
+        self._diagnostics = MotionDiagnostics(clock, time.process_time) if diagnostics else None
         self._playback = GalleryPlayback(gallery, renderer, interval_seconds, clock)
         self._state = StateMachine(presence_seconds=0.5, absence_seconds=4.0)
         self._capture: Optional[Capture] = None
@@ -61,6 +68,8 @@ class MotionApplication:
             LOG.error("Renderer failure: %s", error)
             result = 1
         finally:
+            if self._diagnostics is not None:
+                self._diagnostics.finish()
             try:
                 self._close_camera()
             finally:
@@ -80,7 +89,7 @@ class MotionApplication:
         if self._detector is not None:
             self._detector.reset()
 
-    def _switch_camera(self, mode: Mode) -> None:
+    def _switch_camera(self, mode: Mode, *, initial=False) -> None:
         self._switch_started = self._clock()
         self._close_camera()
         LOG.info("Opening camera for %s", mode.value)
@@ -88,12 +97,15 @@ class MotionApplication:
         self._capture = self._capture_factory(mode)
         self._capture.initialize()
         self._last_frame = self._last_evidence = self._clock()
+        self._evidence_timeout = self._initial_detector_timeout if initial else DETECTOR_TIMEOUT_SECONDS
         self._awaiting_first_frame = True
         LOG.info("Camera active (%s); local processing only", mode.value)
 
     def _fallback(self, error) -> None:
         LOG.warning("Motion/mirror unavailable; continuing gallery until restart: %s", error)
         self._state.update(Presence.UNKNOWN, camera_available=False, now=max(self._clock(), self._last_observation_at))
+        if self._diagnostics is not None:
+            self._diagnostics.fallback()
         self._close_camera()
 
     def _restore_gallery(self):
@@ -107,10 +119,13 @@ class MotionApplication:
 
     def _run_session(self, duration: Optional[float]) -> None:
         end = math.inf if duration is None else self._clock() + duration
+        diagnostics = self._diagnostics
+        if diagnostics is not None:
+            diagnostics.phase("gallery")
         deadline = self._playback.show_next()
         if self._detector is not None:
             try:
-                self._switch_camera(Mode.GALLERY)
+                self._switch_camera(Mode.GALLERY, initial=True)
             except (CaptureError, DetectorError) as error:
                 self._fallback(error)
 
@@ -130,17 +145,28 @@ class MotionApplication:
                                      self._state.mode.value, frame.width, frame.height,
                                      (now - self._switch_started) * 1000)
                             self._awaiting_first_frame = False
+                            if diagnostics is not None and self._state.mode is Mode.GALLERY:
+                                diagnostics.phase("gallery")
+                        analysis_start = self._clock() if diagnostics is not None else None
                         observation = self._detector.observe(frame, mode=self._state.mode)
+                        if diagnostics is not None:
+                            diagnostics.frame(self._state.mode, observation, self._clock() - analysis_start)
                         if observation is not None:
                             if observation.presence is not Presence.UNKNOWN:
                                 self._last_evidence = now
+                                self._evidence_timeout = DETECTOR_TIMEOUT_SECONDS
                             previous = self._state.mode
                             self._last_observation_at = observation.observed_at_seconds
+                            previous_start = self._state.confirmation_started_at if diagnostics is not None else None
                             mode = self._state.update(
                                 observation.presence, camera_available=True,
                                 now=observation.observed_at_seconds,
                             )
+                            if diagnostics is not None and previous is Mode.GALLERY:
+                                diagnostics.entry_observation(observation, self._state, previous_start)
                             if mode is not previous:
+                                if diagnostics is not None:
+                                    diagnostics.phase("switch_to_" + mode.value)
                                 # Never present the low-rate frame that triggered entry.
                                 frame = None
                                 if mode is Mode.GALLERY:
@@ -150,8 +176,8 @@ class MotionApplication:
                                 self._switch_camera(mode)
                     if now - self._last_frame >= FRAME_TIMEOUT_SECONDS:
                         raise CaptureError("No camera frame received for three seconds")
-                    if now - self._last_evidence >= DETECTOR_TIMEOUT_SECONDS:
-                        raise DetectorError("No usable motion observation for three seconds")
+                    if now - self._last_evidence >= self._evidence_timeout:
+                        raise DetectorError(f"No usable motion observation for {self._evidence_timeout:g} seconds")
             except (CaptureError, DetectorError) as error:
                 self._fallback(error)
                 frame = None
@@ -165,6 +191,9 @@ class MotionApplication:
                     deadline = None
                     self._mirror_started = self._clock()
                     self._mirror_frames = 0
+                    if diagnostics is not None:
+                        diagnostics.presented()
+                        diagnostics.phase("mirror")
                     LOG.info("Mode changed: gallery -> mirror | switch_to_first_present_ms=%.1f",
                              (self._mirror_started - self._switch_started) * 1000)
                 self._mirror_frames += 1

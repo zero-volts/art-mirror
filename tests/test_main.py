@@ -63,7 +63,7 @@ class MainTests(unittest.TestCase):
         self.assertIs(self.application.call_args.args[1], sdl3.return_value)
 
     def test_motion_composes_sdl3_and_passes_bounded_duration(self):
-        with patch.object(cli, "SDL3Renderer") as sdl3, patch.object(cli, "MotionDetector") as detector, \
+        with patch.object(cli, "SDL3Renderer") as sdl3, patch.object(cli, "OpenCVBackgroundDetector") as detector, \
                 patch.object(cli, "MotionApplication") as motion, patch.object(cli, "SDL3Capture") as capture:
             motion.return_value.run.return_value = 0
             self.assertEqual(cli.main(self.args("--motion", "--renderer", "sdl3", "--camera", "1",
@@ -80,13 +80,52 @@ class MainTests(unittest.TestCase):
             motion.return_value.run.assert_called_once_with(60)
             self.application.assert_not_called()
 
-    def test_missing_numpy_keeps_bounded_gallery_session(self):
-        with patch.object(cli, "SDL3Renderer"), patch.object(cli, "MotionApplication") as motion, \
-                patch.object(cli, "MotionDetector", side_effect=cli.DetectorError("No NumPy")):
+    def test_opencv_detector_composition_and_missing_dependency(self):
+        for backend in cli.OPENCV_DETECTORS:
+            with self.subTest(backend=backend), patch.object(cli, "SDL3Renderer"), \
+                    patch.object(cli, "OpenCVBackgroundDetector") as detector, \
+                    patch.object(cli, "MotionApplication") as motion:
+                motion.return_value.run.return_value = 0
+                args = self.args("--renderer", "sdl3", "--motion", "--detector", backend,
+                                 "--foreground-percent", "35", "--duration", "30")
+                self.assertEqual(cli.main(args), 0)
+                detector.assert_called_once_with(backend=backend, foreground_percent=35)
+                self.assertIs(motion.call_args.args[3], detector.return_value)
+                self.assertEqual(motion.call_args.kwargs["initial_detector_timeout_seconds"], 12)
+                detector.side_effect = cli.DetectorError("Missing OpenCV")
+                self.assertEqual(cli.main(args), 0)
+                self.assertIsNone(motion.call_args.args[3])
+
+    def test_default_motion_uses_opencv_at_65_percent(self):
+        with patch.object(cli, "SDL3Renderer"), patch.object(cli, "OpenCVBackgroundDetector") as detector, \
+                patch.object(cli, "MotionApplication") as motion:
             motion.return_value.run.return_value = 0
-            self.assertEqual(cli.main(self.args("--motion", "--renderer", "sdl3", "--duration", "2")), 0)
+            args = self.args("--motion", "--renderer", "sdl3", "--duration", "2")
+            self.assertEqual(cli.main(args), 0)
+            detector.assert_called_once_with(backend="opencv-absdiff", foreground_percent=65)
+            self.assertIs(motion.call_args.args[3], detector.return_value)
+            detector.side_effect = cli.DetectorError("Missing OpenCV")
+            self.assertEqual(cli.main(args), 0)
             self.assertIsNone(motion.call_args.args[3])
-            motion.return_value.run.assert_called_once_with(2)
+
+    def test_motion_diagnostics_opt_in(self):
+        with patch.object(cli, "SDL3Renderer"), patch.object(cli, "OpenCVBackgroundDetector"), \
+                patch.object(cli, "MotionApplication") as motion:
+            motion.return_value.run.return_value = 0
+            self.assertEqual(cli.main(self.args("--renderer", "sdl3", "--motion",
+                                                "--motion-diagnostics", "--duration", "5")), 0)
+            self.assertTrue(motion.call_args.kwargs["diagnostics"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.main(self.args("--motion-diagnostics"))
+
+    def test_invalid_detector_flags(self):
+        for args in (("--detector", "opencv-absdiff"), ("--foreground-percent", "65"),
+                     ("--motion", "--renderer", "sdl3", "--detector", "motion"),
+                     ("--motion", "--renderer", "sdl3", "--detector", "background"),
+                     ("--motion", "--renderer", "sdl3", "--detector", "opencv-absdiff",
+                      "--foreground-percent", "nan")):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cli.main(self.args(*args))
 
     def test_motion_requires_sdl3(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
