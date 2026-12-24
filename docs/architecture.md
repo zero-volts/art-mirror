@@ -1,6 +1,6 @@
 # Architecture — V0.1
 
-Local, single-process application optimized for image presentation on Raspberry Pi. Playback logic, composition and the graphical adapter are separated. The manual SDL3 mirror composition is implemented separately and tested on Raspberry Pi 3B+; gallery/mirror switching with simulated presence is implemented and tested locally; real proximity activation and physical integrated validation remain pending.
+Local, single-process application optimized for image presentation on Raspberry Pi. Playback logic, composition and the graphical adapter are separated. SDL3 provides manual mirror, simulated presence and real camera-driven gallery/mirror compositions, tested on Raspberry Pi 3B+. Core dedicated systemd service scenarios and digital mat appearance are owner-confirmed. Proximity accuracy, extended stability, full deployment acceptance, mat resource impact and minimum-hardware testing remain open.
 
 Status, results and pending work: [tasks](tasks.md) and [validation](validation.md).
 
@@ -157,12 +157,12 @@ class Renderer(Protocol):
 
 ### SDL3 Gallery Adapter (T06.3, evaluation)
 
-- `SDL3Renderer` implements the unchanged Renderer protocol with the same constructor options; the composition root chooses SDL2 by default or SDL3 via `--renderer sdl3`. Native libraries are loaded lazily by the selected adapter only. Neither Application, Gallery, Config, Catalog nor Geometry changes. No camera is initialized.
-- SDL3 has boolean success results for rendering and initialization and supports `SDL_RenderPresent` error reporting. Obtain the maximum square texture bound from renderer properties (`SDL.renderer.max_texture_size`, zero means no reported bound). Decode first, downscale proportionally if needed using `SDL_ScaleSurface`, preserve transparency and reuse existing geometry and conservative error classification. Keep one displayed texture and one temporary candidate; do not preload artwork.
+- `SDL3Renderer` implements the unchanged Renderer protocol; it also accepts the optional digital mat configuration. The composition root chooses SDL2 by default or SDL3 via `--renderer sdl3`. Native libraries are loaded lazily by the selected adapter only. The original SDL3 migration did not change the core gallery contracts; the optional mat extends Config and Geometry without changing the Renderer protocol. No camera is initialized in standalone gallery mode.
+- SDL3 has boolean success results for rendering and initialization and supports `SDL_RenderPresent` error reporting. Obtain the maximum square texture bound from renderer properties (`SDL.renderer.max_texture_size`, zero means no reported bound). Decode first, downscale proportionally if needed using `SDL_ScaleSurface`, preserve transparency and reuse existing geometry and conservative error classification. Keep one displayed artwork/video texture and one temporary candidate, plus a small optional edge-mat texture; do not preload artwork.
 - Use `SDL_RenderTexture` / `SDL_RenderTextureRotated` with floating-point rectangles. Recalculate fit on redraw and enforce logical portrait orientation. Events use SDL3 event types and Escape scancode; device reset/loss terminates with diagnostics. Restore the cursor and release native resources after partial initialization and repeated shutdown.
 - For fullscreen Wayland, query the primary display desktop bounds and request that logical size at window creation; synchronize before renderer creation. This addresses a reported initial small-image flash and avoids assuming logical bounds are physical pixels. The physical Pi/Wayland retest confirmed requested and actual 900×1600 and no small-image flash. Windowed mode retains 450×800.
-- For fullscreen KMSDRM, preserve the original SDL-reported display dimensions by selecting an exact advertised mode before entering fullscreen; reject a mismatched mode or output instead of stretching the display. Verify mode/output before and after presentation. This is the workaround verified in the standalone mirror example; the gallery implementation still requires physical Pi testing. No permanent display settings change.
-- The native libraries and event/structure ABI target SDL 3.2. The experimental preview remains independent; no production capture contract or new dependency has been introduced. SDL2 remains the reference until equivalent benchmark and visual evidence supports migration. See [SDL3 gallery evaluation](../examples/09-sdl3-gallery/README.md).
+- For fullscreen KMSDRM, preserve the original SDL-reported display dimensions by selecting an exact advertised mode before entering fullscreen; reject a mismatched mode or output instead of stretching the display. Verify mode/output before and after presentation. The workaround was verified in the standalone mirror and integrated Pi KMSDRM gallery runs. No permanent display settings change.
+- The native libraries and event/structure ABI target SDL 3.2. The historical experimental preview remains independent. SDL3 now also implements the production capture contract and dedicated service; SDL2 remains the standalone gallery baseline. See [SDL3 gallery evaluation](../examples/09-sdl3-gallery/README.md).
 
 ### Implemented Configuration and CLI
 
@@ -305,7 +305,7 @@ The initial preview will be independent of proximity detection and production ga
 
 ### Capture Port and Frame Contract (T06.1)
 
-The SDL3 native runtime and standalone camera experiments passed on the tested Pi/C920, including direct KMSDRM capture/display at 640×480 YUY2 and 1280×720 MJPG, both at 15 FPS. HD 30 FPS exceeded the measured pipeline budget. The accelerated SDL3 gallery benchmarks and 30-minute normal-interval KMSDRM run passed; the user confirmed correct image presentation during the 30-minute run; desktop restoration and the final SDL migration decision remain separate tasks. The revised backend-independent contract was approved and implemented on 2026-12-16. The standalone native camera adapter is implemented separately (T06.5b); physical Pi/C920 acquisition and removal/fresh-process recovery passed, and production integration remains pending.
+The SDL3 native runtime and standalone camera experiments passed on the tested Pi/C920, including direct KMSDRM capture/display at 640×480 YUY2 and 1280×720 MJPG, both at 15 FPS. HD 30 FPS exceeded the measured pipeline budget. The accelerated SDL3 gallery benchmarks and 30-minute normal-interval KMSDRM run passed; the user confirmed correct image presentation during the 30-minute run; SDL3 has subsequently been selected for the integrated mirror and dedicated service; SDL2 remains the standalone gallery baseline. The revised backend-independent contract was approved and implemented on 2026-12-16. The standalone native camera adapter is implemented separately (T06.5b); physical Pi/C920 acquisition and removal/fresh-process recovery passed, followed by integration in the manual and motion-driven mirror.
 
 ```python
 from dataclasses import dataclass, field
@@ -421,7 +421,7 @@ stateDiagram-v2
 - Camera failure always takes precedence over presence, immediately requesting gallery mode. Without an available camera, do not enter mirror mode. T11 defines session-level detector-loss and camera failure recovery below.
 - The application controller (T11) owns the gallery interval and renderer operations: suspend/reset the timer on mirror entry, retain the current artwork and collection progress, restore the artwork on return and restart a full interval after presentation. Gallery selection remains independent of the state machine. The state machine must not load or retain gallery image pixels.
 - T08/T09 implementation: [state_machine.py](../src/art_mirror/state_machine.py) exposes Mode, Presence and StateMachine. The read-only mode property and update(presence, camera_available=..., now=...) return the requested mode. Supply nonnegative, nondecreasing monotonic seconds; update once per fresh observation (never replay a cached observation as fresh), or immediately when camera video fails. Availability means usable live video, not just device discovery.
-- Constructor parameters presence_seconds (1.0), absence_seconds (4.0), and max_observation_gap_seconds (0.5) accept positive finite numbers. The latter is a provisional sampling policy: a gap exceeding the limit resets confirmation, even if the next observation matches. Initially aim for observations about every 250 ms when calibrating the detector; measure and adjust later. UNKNOWN resets confirmation without switching modes by itself. T11 handles prolonged detector unavailability at the composition boundary.
+- Constructor parameters presence_seconds (1.0), absence_seconds (4.0), and max_observation_gap_seconds (0.5) accept positive finite numbers. T12.3 adds optional entry_allowed_misses (nonnegative integer, default 0); it applies only to gallery entry, never UNKNOWN or camera failure, and never confirms on a negative observation. The latter is a provisional sampling policy: a gap exceeding the limit resets confirmation, even if the next observation matches. Initially aim for observations about every 250 ms when calibrating the detector; measure and adjust later. UNKNOWN resets confirmation without switching modes by itself. T11 handles prolonged detector unavailability at the composition boundary.
 - Timing and mode are instance-local; no background tasks, real clock calls, sleeps, sensor I/O or additional dependencies. Tests supply explicit simulated timestamps. JSON configuration for confirmation timings is deferred; T11a wires the state machine into a separate simulated-presence composition without changing the gallery or standalone mirror CLI.
 - Twenty-five deterministic tests passed as part of the 315-test application suite on both Mac Python versions. See [validation](validation.md).
 
@@ -469,15 +469,15 @@ Use the actual owned frame host acquisition timestamp. Duplicate/out-of-order or
 
 ### T11 — Real camera integration (experimental)
 
-`motion_application.py` composes the same GalleryPlayback, InteractiveRenderer, Capture and FramePresenceDetector ports with an independent StateMachine (500 ms Entry, 4 s absence, 500 ms maximum observation gap). The CLI opts in using `--renderer sdl3 --motion`; existing standalone gallery and simulated-presence sessions are unchanged. The optional motion backend requires OpenCV and NumPy.
+`motion_application.py` composes the same GalleryPlayback, InteractiveRenderer, Capture and FramePresenceDetector ports with an independent StateMachine (T12.3: 1 s entry, one tolerated negative sample, 4 s absence, 500 ms maximum observation gap). The CLI opts in using `--renderer sdl3 --motion`; existing standalone gallery and simulated-presence sessions are unchanged. The optional motion backend requires OpenCV and NumPy.
 
 - Start artwork playback first. Open one capture via an injected factory. In gallery, prefer native 320×240 YUY2 at 5 FPS; `select_detection_mode` also considers advertised MJPG and bounded modes from 160×120 to 640×480 at 5–15 FPS, choosing minimum pixel throughput after the preferred measured mode. HD is excluded from idle capture. This fallback may increase idle cost or lower detection quality; cameras without an eligible mode remain gallery-only.
 - Only fresh detector observations enter the state machine, with their original monotonic timestamps. None is not absence. On confirmed entry, close the low capture, reset the detector and open the configured mirror profile (auto HD-first policy or lightweight). Preserve the artwork until a new live frame is presented; do not display the detection frame. A single display and sequential camera handles are used; no threads or Python frame queues. Profile changes currently re-enumerate the configured camera index; persistent device identity and automatic hotplug retry are deferred.
 - In mirror mode, analyze the same frames that are rendered using the wider maintenance ROI at up to 4 Hz. On confirmed absence, restore the original artwork with a full new interval before reopening low capture. The detector resets temporal evidence across capture sessions while retaining its compatible calibrated reference and entry latch.
 - Any CaptureError or DetectorError, or three seconds without frames or without usable (non-UNKNOWN) observations (up to 12 seconds for initial background calibration), disables the camera and detector for the remainder of the process. If video was presented, restore the artwork immediately; if mirror startup failed before video was presented, retain the original gallery deadline. Missing OpenCV or NumPy starts gallery-only without opening the camera. Restart is the explicit retry mechanism. Renderer failure remains fatal. Shutdown closes camera before renderer.
-- Log the selected native profile, camera activity (continuous in normal operation except switches), first-frame and first-presentation switch durations, transitions and completed mirror session frame counts/mean FPS. These timings are host measurements, not optical latency or a guarantee of activation within 500 ms including profile change. Camera LED is hardware-dependent. No frame persistence/transmission. The optional bounded duration is checked in the loop, not a hard native-call timeout.
+- Log the selected native profile, camera activity (continuous in normal operation except switches), first-frame and first-presentation switch durations, transitions and completed mirror session frame counts/mean FPS. These timings are host measurements, not optical latency or a guarantee of activation within the entry confirmation duration including profile change. Camera LED is hardware-dependent. No frame persistence/transmission. The optional bounded duration is checked in the loop, not a hard native-call timeout.
 
-Pi 3B+ physical profile switching and lightweight video with concurrent detection passed (15 FPS); the 65% threshold was selected after physical trials around 65 cm. Generalized distance accuracy and the intermittent KMSDRM pageflip failure remain open. HD with concurrent detection, resource measurements and cheap UVC/Zero 2 W support remain pending. Use the [T11 validation procedure](../examples/14-motion-integration/README.md).
+Pi 3B+ physical profile switching and lightweight video with concurrent detection passed (15 FPS). The initial 65% threshold was selected after physical trials around 65 cm; the current provisional threshold is 63% (58% hold). Console-boot 30-minute operation passed without logged pageflip errors, but generalized distance accuracy, lateral response and longer-term native stability remain open. HD with concurrent detection, matched mat resource measurements and cheap UVC/Zero 2 W support remain pending. Use the [T11 validation procedure](../examples/14-motion-integration/README.md).
 
 ### T11.1b.3 — Opt-in live diagnostics
 
@@ -485,8 +485,8 @@ Pi 3B+ physical profile switching and lightweight video with concurrent detectio
 and resets rather than duplicating the transition policy. Observations can
 carry a diagnostic reason (calibration, motion baseline/negative/positive,
 foreground rejected/accepted/latched, unsupported geometry), without changing
-their presence meaning. Log candidate start, interruption reason, uninterrupted
-confirmation span, first candidate since gallery phase to confirmation and
+their presence meaning. Log candidate start, interruption reason, tolerated
+entry samples, confirmation span, first candidate since gallery phase to confirmation and
 first presentation, and decision-to-presentation time. These are host
 monotonic timestamps, not physical approach/optical latency. The first
 candidate may be unrelated earlier movement; a rejected candidate is not
@@ -498,7 +498,7 @@ mirror and two sequential capture-switch phases; startup gallery includes
 initial artwork/open/calibration. Process-wide peak RSS is not per-phase
 memory; cleanup after summary is excluded. Bounded counters retain no
 camera pixels or per-frame history. No diagnostics output unless opted in.
-Existing timing/capture/gate policies remain unchanged.
+Diagnostics do not modify timing/capture/gate policies.
 
 ### T11.1b.4 — Independent OpenCV detection path
 
@@ -515,15 +515,25 @@ failure leaves gallery active without an alternate detector.
   compare produce raw and signed brightness-corrected masks (threshold 20).
   Foreground compensation estimates brightness from the image perimeter,
   not the central subject. A 3×3 morphological closing and eight-connected
-  component statistics measure largest area. The selected 65% threshold
-  remains configurable and specific to the tested installation.
+  component statistics measure largest area. The provisional 63% threshold
+  remains configurable; proximity accuracy is not accepted.
 - Fresh gallery observations measure foreground independently of adjacent
-  frame motion. Existing 500 ms confirmation applies. After entering mirror,
-  the detector disarms; it rearms after 500 ms below 75% of the entry limit
-  (48.75% at default), or allows qualifying new movement (18% changed central
-  region with foreground above limit) to confirm another entry. Mirror
-  maintenance uses OpenCV frame difference with median brightness correction
-  and 5% changed-pixel threshold; existing four-second timeout remains.
+  frame motion. T12.3 replaces the 500 ms strict confirmation with a
+  one-second candidate that starts at the configured threshold (63% provisional default) and
+  continues five percentage points below it (58%, clamped to at least
+  75% of the configured threshold). The detector and controller share the
+  single-miss budget via the detection contract. A second negative sample,
+  UNKNOWN, or stale observation resets the attempt; confirmation always
+  requires a positive observation. No tolerance applies to mirror exit.
+- After entering mirror, the detector disarms; it rearms after 500 ms below
+  75% of the entry limit (47.25% at default). While disarmed, at least 8%
+  changed pixels in the central ROI plus foreground at the full threshold
+  can initiate a candidate. Subsequent nearby samples need not repeat the
+  movement; stationary foreground alone cannot initiate reentry. Motion
+  remains a proxy, not gesture or person recognition. Log rearming, new
+  reactivation candidates, measured motion, active threshold and misses.
+  Mirror maintenance still uses median brightness-corrected OpenCV frame
+  difference at 5%; the four-second timeout is unchanged.
 - The reference and rearm latch survive camera profile changes, while
   temporal evidence does not. Reject duplicate timestamps, reset evidence on
   gaps over 500 ms, and reject changed calibrated gallery geometry. MOG2/KNN
@@ -534,6 +544,28 @@ failure leaves gallery active without an alternate detector.
   changes can still produce false positives. Validate slow frontal entry,
   measured 120/80/60/40 cm response, stillness/rearm, resources and stability
   on Pi 3B+ before acceptance; Zero 2 W compatibility is unverified.
+
+## Future Extension Boundaries (FR-10–17; not implemented)
+
+These are possible design directions for the [future feature backlog](spec.md#future-feature-backlog--proposals-for-evaluation), not selected dependencies or new mandatory layers. Keep the current SDL3/Capture/FramePresenceDetector/StateMachine design and local-gallery fallback. Assess CPU, RSS, thermal load, frame cadence and startup/shutdown impact on Pi 3B+ and the unverified Zero 2 W target before adopting each optional module.
+
+- **Mirror overlays (FR-10):** keep data acquisition independent from rendering. SDL should composite small cached text/icon textures over mirror video only; draw after video reflection so text is not mirrored. Update clocks and provider data at appropriate slow intervals, not by making network calls in the frame loop. A lightweight font/text library is a candidate, not an approved dependency.
+- **Illumination (FR-11):** evaluate light quality before integrating hardware. Use a bounded illumination control port with a safe off/default state, manual level and optional ambient-light feedback. Select a suitable independently rated driver/power design; do not power illumination directly from GPIO. Verify power, heat, flicker and camera auto-exposure on the target. Coordinate transitions with foreground reference calibration and detection so changing the light does not create false entries or feedback oscillation.
+- **Local web management (FR-12):** candidate small Python HTTP app with server-rendered HTML/CSS and minimal JavaScript, running separately from SDL ownership (potentially a separate supervised local process). Flask or another lightweight framework can be evaluated against simple needs and footprint; no SPA runtime or database is required initially. A limited application control interface validates settings and queues actions; it must not let request threads access the renderer or camera directly. Persist validated config atomically, allow only scoped restart through the process supervisor, and use authentication/authorization, CSRF protection and appropriate LAN transport security. Keep the service disabled unless configured; no public exposure.
+- **Owner-operated server client (FR-13):** use a bounded optional client for manifests/assets, structured read-only data and explicitly permitted actions. Schedule network/file work outside the render loop, with timeouts/backoff, storage limits, validation, atomic publication and cache fallback. Distinguish downloadable artwork from executable software; software updates need trusted release verification, controlled install/rollback and a supervisor. A server action is a named, typed, authorized API operation, never arbitrary shell input. Favor outbound connectivity instead of opening an internet-reachable device management port.
+- **Gesture adapter (FR-14):** consume existing mirror frames, throttle analysis separately from display/proximity, and emit normalized intentional action requests. Compare cheap OpenCV approaches with lightweight hand tracking only after measuring accuracy and cost. A gesture must not bypass the mode controller, trigger repeated actions, or alter low-rate gallery processing.
+- **Alexa adapter (FR-15):** optional integration or home automation bridge can translate approved voice requests into the same application actions. Alexa Smart Home Skill integrations typically use a device cloud pathway and account linking; evaluate custom skills/bridge alternatives and actual regional availability later. No voice credentials, cloud SDK or always-on voice process in the core application. Keep camera data local.
+
+- **Digital mat (FR-16; implemented, Pi visual acceptance owner-confirmed; resource validation pending):** immutable MatConfig and pure inset geometry extend gallery presentation, not image decoding or catalog logic. SDL3 clears to the configured RGB color and always contains the entire artwork in the centered logical inset using existing rotation and contain geometry, independently of the configured fit. Extra space shares the mat color. Gallery redraw uses the same rules; the mirror and black fallback bypass the mat, and unframed artwork retains the configured fit. The optional adaptive color mode reads at most 64 perimeter pixels from the already decoded, texture-bounded SDL surface (5% inset, 16 samples per side, duplicate coordinates removed); sufficiently opaque samples contribute to the mean RGB, dimmed to 75%. Configured solid color is the fallback for color-key surfaces, read failures or no usable samples. The selected RGB is committed only after successful presentation and reused on redraw; mirror and black fallback never sample. The separate `adaptive_edges` mode uses 16 direct samples per edge (shared corners deduplicated), smooths interior edge samples with a three-point filter, then projects the surrounding logical background onto its nearest artwork edge and interpolates between samples; corner extensions use shared corner colors. The interior blends the four edge profiles for transparency. One reusable 64x64 RGBA32 streaming texture (16 KiB pixel payload, bounded by the renderer limit) covers the logical screen and rotates with the artwork. The pure `mat_edges` module has no SDL or OpenCV dependency. Cache edge profiles per presented artwork and upload only when colors or layout change; failed presentation retains the previous committed edge profiles and redraw regenerates their texture if needed. Release the background texture on mirror entry, solid fallback, black presentation or shutdown. No full-image copy, source modification, background thread or new dependency. SDL2 rejects an enabled mat at the CLI boundary.
+- **Display brightness (FR-17):** evaluate a small optional monitor-brightness capability separate from SDL rendering and the FR-11 illumination driver. Prefer supported physical backlight control, handle unsupported control or sensor failure without disrupting rendering, and throttle ambient readings/adjustments. If software dimming is selected, treat it as a rendering option rather than a backlight or power-saving guarantee; avoid unnecessary gallery redraws. Sensor type and monitor control interface remain open until tested on the Pi.
+
+A shared control/action boundary is suggested only when the second input source justifies it: UI, web, gestures, server and voice all request the same validated application operations. Keep state transitions, permissions and validation centralized, while the render loop remains the sole owner of SDL. Define restart/recovery and explicit opt-in capabilities before integrating optional services. Any remote or automatic action must be bounded and authenticated when applicable; no generic command execution.
+
+Feasibility references (not verified project support):
+- Alexa Smart Home Skills: https://developer.amazon.com/en-US/alexa/devices/connected-devices/development-resources/smart-home-skills
+- Alexa account linking: https://developer.amazon.com/docs/alexaplus/account-linking/account-linking-for-sh-and-other
+- Raspberry Pi forum, lightweight web server discussion on Zero 2 W: https://forums.raspberrypi.com/viewtopic.php?t=375556 (anecdotal, not Art Mirror benchmark)
+- Raspberry Pi forum, PWM and camera illumination artifacts: https://forums.raspberrypi.com/viewtopic.php?t=326939 (anecdotal, different hardware)
 
 ## Development and Target Runtime
 
@@ -547,8 +579,14 @@ failure leaves gallery active without an alternate detector.
 
 - T02 verified desktop fullscreen and direct KMSDRM output with reversible desktop recovery; portrait orientation and total memory savings without the desktop must be verified in the product.
 - Alternative if direct output fails: a minimal dedicated graphical session without a full desktop.
-- Final deployment validation, permissions, stability and automatic startup are later tasks.
-- Automatic startup through systemd will be a separate task, with rollback.
+- Core automatic startup and recovery are owner-confirmed; full service acceptance and long-term stability remain open.
+- T14 uses a candidate [systemd template](../deploy/systemd/README.md)
+  with a non-root runtime user, Pi-local venv, console startup guard, explicit
+  KMSDRM/V4L2 environment and gallery fallback on camera failure. The service
+  supervises process exit with bounded retries; SIGINT follows the existing
+  cleanup path. Output goes to journald without changing system-wide retention.
+  Hardware access, reboot and core service recovery have been tested by the owner on Pi 3B+; detailed journal, restart-limit and rollback checks remain open.
+  A live process with a frozen display requires separate health monitoring.
 - Keep detection resolution below capture resolution; measure before deciding whether threads or a different backend are needed.
 
 ## Limitations and Assumptions

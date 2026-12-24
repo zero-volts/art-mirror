@@ -83,7 +83,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY \
   SDL_CAMERA_DRIVER=v4l2 PYTHONPATH=src \
   timeout --signal=INT --kill-after=5s 140s \
   /usr/bin/time -v .venv/bin/python -m art_mirror \
-    --renderer sdl3 --motion --detector "$DETECTOR" --foreground-percent 65 \
+    --renderer sdl3 --motion --detector "$DETECTOR" --foreground-percent 63 \
     --camera 0 --camera-profile lightweight --rotation 90 --duration 120 \
   2>&1 | tee "$HOME/art-mirror-$DETECTOR-live.log"
 ```
@@ -95,7 +95,7 @@ movement at measured 120 cm, then at 60 cm and 40 cm; allow each scenario
 about ten seconds and clear the scene between trials. Verify the same
 artwork is restored after four seconds of qualifying inactivity and
 repeat the approach; note lag, false switches, missed entries, mirror FPS
-and stage times. Use a fresh 65% run before changing threshold. After
+and stage times. Use a fresh 63% run before changing threshold (65% reproduces the earlier baseline). After
 each test, restore the desktop and check camera LED turns off.
 
 The OpenCV detector checks foreground on
@@ -123,8 +123,9 @@ then stay still for at least six seconds. Verify that after returning to gallery
 it does not reopen while stationary; test deliberate movement and retreat/reentry. The log contains `Entry diagnostic:`
 events and a final `Motion diagnostics summary:` JSON line.
 
-- `uninterrupted_ms`: duration of the successful consecutive confirmation
-  observations (expected at least 500 ms). Interrupted attempts show the
+- `confirmation_ms`: duration of the successful confirmation (T12.3:
+  at least 1000 ms, with at most one negative sample). Older logs call
+  this `uninterrupted_ms`. Interrupted attempts show the
   actual cancellation reason; a long gap takes precedence over a nonpositive
   observation on the same update.
 - `first_candidate_to_confirm_ms` and `first_candidate_to_present_ms` start

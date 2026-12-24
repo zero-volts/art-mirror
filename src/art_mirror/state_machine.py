@@ -41,6 +41,8 @@ class StateMachine:
     Call update once per fresh detector observation, or immediately on camera
     failure. Replaying a cached observation as fresh is not supported. A gap
     longer than the configured maximum breaks a pending confirmation.
+    An optional gallery-only miss budget tolerates isolated ABSENT samples;
+    a positive sample is always required to confirm entry.
     UNKNOWN cancels confirmation without asserting absence or presence;
     sustained detector-loss recovery is an integration-level policy.
     """
@@ -51,12 +53,17 @@ class StateMachine:
         presence_seconds: float = 1.0,
         absence_seconds: float = 4.0,
         max_observation_gap_seconds: float = 0.5,
+        entry_allowed_misses: int = 0,
     ) -> None:
         self._presence_seconds = _positive_seconds(presence_seconds, "presence_seconds")
         self._absence_seconds = _positive_seconds(absence_seconds, "absence_seconds")
         self._max_gap = _positive_seconds(
             max_observation_gap_seconds, "max_observation_gap_seconds"
         )
+        if type(entry_allowed_misses) is not int or entry_allowed_misses < 0:
+            raise ValueError("entry_allowed_misses must be a nonnegative integer")
+        self._entry_allowed_misses = entry_allowed_misses
+        self._entry_misses = 0
         self._mode = Mode.GALLERY
         self._confirmation_started: Optional[float] = None
         self._last_update: Optional[float] = None
@@ -69,7 +76,7 @@ class StateMachine:
 
     @property
     def confirmation_started_at(self) -> Optional[float]:
-        """Read-only start of the current uninterrupted confirmation."""
+        """Read-only start of the current confirmation."""
         return self._confirmation_started
 
     @property
@@ -98,6 +105,7 @@ class StateMachine:
             if self._confirmation_started is not None:
                 self._last_confirmation_reset_reason = "observation_gap"
             self._confirmation_started = None
+            self._entry_misses = 0
         self._last_update = now
 
         # Video failure overrides both detection and confirmation timing.
@@ -106,6 +114,7 @@ class StateMachine:
                 self._last_confirmation_reset_reason = "camera_unavailable"
             self._mode = Mode.GALLERY
             self._confirmation_started = None
+            self._entry_misses = 0
             return self._mode
 
         if self._mode is Mode.GALLERY:
@@ -114,12 +123,20 @@ class StateMachine:
             required, delay, target = Presence.ABSENT, self._absence_seconds, Mode.GALLERY
 
         if presence is not required:
+            if (self._mode is Mode.GALLERY and presence is Presence.ABSENT
+                    and self._confirmation_started is not None
+                    and self._entry_misses < self._entry_allowed_misses):
+                self._entry_misses += 1
+                return self._mode
             if self._confirmation_started is not None:
                 self._last_confirmation_reset_reason = presence.value
             self._confirmation_started = None
+            self._entry_misses = 0
         elif self._confirmation_started is None:
             self._confirmation_started = now
+            self._entry_misses = 0
         elif now >= self._confirmation_started + delay:
             self._mode = target
             self._confirmation_started = None
+            self._entry_misses = 0
         return self._mode

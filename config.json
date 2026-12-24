@@ -3,5 +3,11 @@
     "interval_seconds": 30,
     "order": "sequential",
     "fit": "cover",
-    "auto_crop_limit_percent": 40
+    "auto_crop_limit_percent": 40,
+    "mat": {
+        "enabled": true,
+        "color_mode": "adaptive_edges",
+        "color": "#202020",
+        "margin_percent": 3
+    }
 }

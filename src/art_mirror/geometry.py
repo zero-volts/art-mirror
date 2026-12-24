@@ -106,11 +106,25 @@ def logical_size(
     return output_width, output_height
 
 
+def validate_mat_margin_percent(value: float) -> float:
+    """Reserve at most 30% of the short side on each edge."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 30:
+        raise ValueError("mat.margin_percent must be a finite number between 0 and 30")
+    return float(value)
+
+
+def inset_size(width: int, height: int, margin_percent: float) -> tuple[int, int]:
+    """Apply equal integer-pixel margins based on the short side."""
+    _validate_dimensions(width, height)
+    margin = int(min(width, height) * validate_mat_margin_percent(margin_percent) / 100)
+    return width - 2 * margin, height - 2 * margin
+
+
 def destination_rect(
-    output_width: int, output_height: int, rotation: int = 0
+    output_width: int, output_height: int, rotation: int = 0, *, margin_percent: float = 0
 ) -> DestinationRect:
     """Center the logical rectangle on the output before rotation."""
-    width, height = logical_size(output_width, output_height, rotation)
+    width, height = inset_size(*logical_size(output_width, output_height, rotation), margin_percent)
 
     # Floating-point offsets preserve the exact center for odd dimensions.
     return DestinationRect(
@@ -121,10 +135,12 @@ def destination_rect(
     )
 
 def contain_rect(
-    width: int, height: int, output_width: int, output_height: int, rotation: int = 0
+    width: int, height: int, output_width: int, output_height: int, rotation: int = 0,
+    *, margin_percent: float = 0
 ) -> DestinationRect:
     """Center the complete image inside the logical output before rotation."""
-    logical_width, logical_height = logical_size(output_width, output_height, rotation)
+    logical_width, logical_height = inset_size(
+        *logical_size(output_width, output_height, rotation), margin_percent)
     fitted_width, fitted_height = fit_size(width, height, logical_width, logical_height)
     return DestinationRect(
         (output_width - fitted_width) / 2,

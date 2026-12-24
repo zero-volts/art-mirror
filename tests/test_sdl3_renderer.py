@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from art_mirror.capture import VideoFrame, PixelFormat
+from art_mirror.config import MatConfig
 from art_mirror.renderer import InvalidImageError, RendererError, RendererEvent
 from art_mirror.renderers import sdl3_native as n
 from art_mirror.renderers.sdl3_renderer import SDL3Renderer
@@ -134,6 +135,198 @@ class SDL3RendererTests(unittest.TestCase):
         self.assertEqual((d.x, d.y, d.w, d.h), (0, 0, 450, 800))
         self.sdl.SDL_DestroySurface.assert_called_once_with(self.pointer)
         self.sdl.SDL_SetTextureScaleMode.assert_called_once_with(300, n.SDL_SCALEMODE_LINEAR)
+
+    def test_enabled_mat_preserves_complete_source_for_every_fit_and_rotation(self):
+        for fit in ("cover", "contain", "auto"):
+            for rotation in (0, 90, 270):
+                with self.subTest(fit=fit, rotation=rotation):
+                    self.set_output(*((800, 450) if rotation else (450, 800)))
+                    self.adapter = SDL3Renderer(fullscreen=bool(rotation), rotation=rotation,
+                                                fit=fit, mat=MatConfig(enabled=True))
+                    self.adapter.initialize()
+                    self.adapter.present_image(self.path)
+                    render = (self.sdl.SDL_RenderTextureRotated if rotation
+                              else self.sdl.SDL_RenderTexture)
+                    args = render.call_args.args
+                    self.assertIsNone(args[2])  # Full texture, never a source crop.
+                    d = args[3]._obj
+                    self.assertEqual((d.w, d.h), (360, 202))
+                    expected_center = (400, 225) if rotation else (225, 400)
+                    self.assertEqual((d.x + d.w / 2, d.y + d.h / 2), expected_center)
+                    self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 234, 228, 216, 255)
+                    self.adapter.shutdown()
+
+    def test_mat_forces_contain_only_for_artwork_not_cover_mirror(self):
+        self.adapter = SDL3Renderer(fullscreen=False, fit="cover",
+                                    mat=MatConfig(enabled=True))
+        self.adapter.initialize()
+        self.adapter.present_image(self.path)
+        self.assertIsNone(self.sdl.SDL_RenderTexture.call_args.args[2])
+        self.sdl.SDL_CreateTexture.return_value = 600
+        frame = self.video_frame(4, 4)
+        self.set_texture_size(frame.width, frame.height)
+        self.adapter.present_frame(frame)
+        args = self.sdl.SDL_RenderTextureRotated.call_args.args
+        self.assertIsNotNone(args[2])
+        d = args[3]._obj
+        self.assertEqual((d.x, d.y, d.w, d.h), (0, 0, 450, 800))
+        self.assertEqual(args[-1], n.SDL_FLIP_HORIZONTAL)
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 0, 0, 0, 255)
+        self.set_texture_size(1600, 900)
+        self.adapter.present_image(self.path)
+        self.assertIsNone(self.sdl.SDL_RenderTexture.call_args.args[2])
+
+    def set_sample_color(self, color):
+        def read(surface, x, y, *channels):
+            self.assertTrue(0 <= x < self.surface.w and 0 <= y < self.surface.h)
+            for channel, value in zip(channels, color):
+                channel._obj.value = value
+            return True
+        self.sdl.SDL_ReadSurfacePixel.side_effect = read
+
+    def test_solid_mat_does_not_sample(self):
+        self.adapter = SDL3Renderer(fullscreen=False, mat=MatConfig(enabled=True))
+        self.adapter.initialize()
+        self.adapter.present_image(self.path)
+        self.sdl.SDL_ReadSurfacePixel.assert_not_called()
+
+    def test_adaptive_mat_samples_once_and_restores_after_mirror(self):
+        self.adapter = SDL3Renderer(fullscreen=False, mat=MatConfig(True, "#000000", 3, "adaptive"))
+        self.adapter.initialize()
+        self.set_sample_color((80, 120, 200, 255))
+        self.adapter.present_image(self.path)
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 60, 90, 150, 255)
+        count = self.sdl.SDL_ReadSurfacePixel.call_count
+        self.assertEqual(count, 60)
+        self.emit(0x207)
+        self.adapter.wait_event(0)
+        self.assertEqual(self.sdl.SDL_ReadSurfacePixel.call_count, count)
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 60, 90, 150, 255)
+        self.sdl.SDL_CreateTexture.return_value = 600
+        self.set_texture_size(4, 4)
+        self.adapter.present_frame(self.video_frame(4, 4))
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 0, 0, 0, 255)
+        self.assertEqual(self.sdl.SDL_ReadSurfacePixel.call_count, count)
+        self.set_texture_size(1600, 900)
+        self.adapter.present_image(self.path)
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 60, 90, 150, 255)
+        self.set_sample_color((200, 40, 80, 255))
+        self.adapter.present_image(Path("/images/b.png"))
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 150, 30, 60, 255)
+        self.adapter.present_black()
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 0, 0, 0, 255)
+
+    def test_adaptive_mat_fallback_for_transparency_read_failure_and_color_key(self):
+        self.adapter = SDL3Renderer(fullscreen=False, mat=MatConfig(True, "#123456", 3, "adaptive"))
+        self.adapter.initialize()
+        self.set_sample_color((200, 40, 80, 0))
+        self.adapter.present_image(self.path)
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 18, 52, 86, 255)
+        self.sdl.SDL_ReadSurfacePixel.side_effect = None
+        self.sdl.SDL_ReadSurfacePixel.return_value = False
+        with self.assertLogs("art_mirror.renderers.sdl3_renderer", level="WARNING"):
+            self.adapter.present_image(self.path)
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 18, 52, 86, 255)
+        self.sdl.SDL_SurfaceHasColorKey.return_value = True
+        self.sdl.SDL_ReadSurfacePixel.reset_mock()
+        self.adapter.present_image(self.path)
+        self.sdl.SDL_ReadSurfacePixel.assert_not_called()
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 18, 52, 86, 255)
+
+    def test_adaptive_mat_keeps_previous_color_after_failed_present(self):
+        self.adapter = SDL3Renderer(fullscreen=False, mat=MatConfig(True, "#000000", 3, "adaptive"))
+        self.adapter.initialize()
+        self.set_sample_color((80, 120, 200, 255))
+        self.adapter.present_image(self.path)
+        self.set_sample_color((200, 40, 80, 255))
+        self.sdl.SDL_CreateTextureFromSurface.return_value = 301
+        self.sdl.SDL_RenderPresent.return_value = False
+        with self.assertRaises(RendererError):
+            self.adapter.present_image(Path("/images/b.png"))
+        self.sdl.SDL_RenderPresent.return_value = True
+        self.emit(0x207)
+        self.adapter.wait_event(0)
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 60, 90, 150, 255)
+        self.assertEqual(self.adapter._texture, 300)
+
+    def test_adaptive_edges_uploads_once_resizes_and_releases_before_mirror(self):
+        self.adapter = SDL3Renderer(fullscreen=False, mat=MatConfig(True, "#000000", 3, "adaptive_edges"))
+        self.adapter.initialize()
+        self.set_sample_color((80, 120, 200, 255))
+        self.sdl.SDL_CreateTexture.return_value = 500
+        self.adapter.present_image(self.path)
+        self.assertEqual(self.sdl.SDL_ReadSurfacePixel.call_count, 60)
+        self.sdl.SDL_CreateTexture.assert_called_once_with(200, n.SDL_PIXELFORMAT_RGBA32,
+                                                         n.SDL_TEXTUREACCESS_STREAMING, 64, 64)
+        self.assertEqual([call.args[1] for call in self.sdl.SDL_RenderTexture.call_args_list], [500, 300])
+        self.assertEqual(self.sdl.SDL_UpdateTexture.call_count, 1)
+        self.emit(0x207)
+        self.adapter.wait_event(0)
+        self.assertEqual(self.sdl.SDL_UpdateTexture.call_count, 1)
+        self.set_output(600, 800)
+        self.adapter.wait_event(0)
+        self.assertEqual(self.sdl.SDL_UpdateTexture.call_count, 2)
+        self.assertEqual(self.sdl.SDL_ReadSurfacePixel.call_count, 60)
+        self.sdl.SDL_CreateTexture.return_value = 600
+        self.set_texture_size(4, 4)
+        self.adapter.present_frame(self.video_frame(4, 4))
+        self.assertIsNone(self.adapter._edge_texture)
+        self.assertIsNone(self.adapter._edge_samples)
+        self.sdl.SDL_DestroyTexture.assert_any_call(500)
+        self.assertEqual(self.sdl.SDL_ReadSurfacePixel.call_count, 60)
+        self.set_texture_size(1600, 900)
+        self.sdl.SDL_CreateTexture.return_value = 501
+        self.adapter.present_image(self.path)
+        self.assertEqual(self.adapter._edge_texture, 501)
+        self.adapter.present_black()
+        self.assertIsNone(self.adapter._edge_texture)
+        self.sdl.SDL_DestroyTexture.assert_any_call(501)
+
+    def test_adaptive_edges_transparent_fallback_releases_old_background(self):
+        self.adapter = SDL3Renderer(fullscreen=False, mat=MatConfig(True, "#123456", 3, "adaptive_edges"))
+        self.adapter.initialize()
+        self.sdl.SDL_CreateTexture.return_value = 500
+        self.set_sample_color((80, 120, 200, 255))
+        self.adapter.present_image(self.path)
+        self.set_sample_color((255, 0, 0, 0))
+        self.sdl.SDL_CreateTextureFromSurface.return_value = 301
+        self.adapter.present_image(Path("/images/transparent.png"))
+        self.assertIsNone(self.adapter._edge_texture)
+        self.sdl.SDL_DestroyTexture.assert_any_call(500)
+        self.sdl.SDL_SetRenderDrawColor.assert_called_with(200, 18, 52, 86, 255)
+
+    def test_adaptive_edges_failed_first_present_releases_both_textures(self):
+        self.adapter = SDL3Renderer(fullscreen=False, mat=MatConfig(True, "#000000", 3, "adaptive_edges"))
+        self.adapter.initialize()
+        self.sdl.SDL_CreateTexture.return_value = 500
+        self.set_sample_color((80, 120, 200, 255))
+        self.sdl.SDL_UpdateTexture.return_value = False
+        with self.assertRaisesRegex(RendererError, "SDL_UpdateTexture"):
+            self.adapter.present_image(self.path)
+        self.assertIsNone(self.adapter._edge_texture)
+        self.assertIsNone(self.adapter._texture)
+        self.sdl.SDL_DestroyTexture.assert_any_call(300)
+        self.sdl.SDL_DestroyTexture.assert_any_call(500)
+
+    def test_adaptive_edges_failed_present_recovers_previous_layout_on_redraw(self):
+        self.adapter = SDL3Renderer(fullscreen=False, mat=MatConfig(True, "#000000", 3, "adaptive_edges"))
+        self.adapter.initialize()
+        self.sdl.SDL_CreateTexture.return_value = 500
+        self.set_sample_color((80, 120, 200, 255))
+        self.adapter.present_image(self.path)
+        previous = self.adapter._edge_samples
+        self.sdl.SDL_CreateTextureFromSurface.return_value = 301
+        self.set_sample_color((200, 40, 80, 255))
+        self.sdl.SDL_RenderPresent.return_value = False
+        with self.assertRaises(RendererError):
+            self.adapter.present_image(Path("/images/b.png"))
+        self.assertEqual(self.adapter._edge_samples, previous)
+        self.assertEqual(self.adapter._texture, 300)
+        self.sdl.SDL_RenderPresent.return_value = True
+        self.emit(0x207)
+        self.adapter.wait_event(0)
+        self.assertEqual(self.adapter._edge_key[0], previous)
+        self.assertEqual(self.sdl.SDL_UpdateTexture.call_count, 3)
 
     def test_contain_and_auto_recompute_without_reload(self):
         self.adapter = SDL3Renderer(fullscreen=False, fit="auto", auto_crop_limit_percent=40)

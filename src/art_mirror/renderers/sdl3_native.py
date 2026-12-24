@@ -71,6 +71,7 @@ def load_libraries():
         ptr, boolean = C.c_void_p, C.c_bool
         u32, integer = C.c_uint32, C.c_int
         int_ptr, float_ptr = C.POINTER(integer), C.POINTER(C.c_float)
+        byte_ptr = C.POINTER(C.c_uint8)
         mode_ptr, rect_ptr = C.POINTER(DisplayMode), C.POINTER(FRect)
         for name, result, arguments in (
             ("SDL_InitSubSystem", boolean, (u32,)),
@@ -105,6 +106,7 @@ def load_libraries():
             ("SDL_GetTextureSize", boolean, (ptr, float_ptr, float_ptr)),
             ("SDL_SetTextureScaleMode", boolean, (ptr, integer)),
             ("SDL_DestroySurface", None, (ptr,)),
+            ("SDL_ReadSurfacePixel", boolean, (ptr, integer, integer, byte_ptr, byte_ptr, byte_ptr, byte_ptr)),
             ("SDL_GetSurfacePalette", ptr, (ptr,)),
             ("SDL_SurfaceHasColorKey", boolean, (ptr,)),
             ("SDL_ConvertSurface", ptr, (ptr, u32)),

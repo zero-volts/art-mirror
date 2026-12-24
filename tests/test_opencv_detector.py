@@ -5,9 +5,9 @@ import unittest
 from unittest.mock import patch
 
 from art_mirror.capture import PixelFormat, VideoFrame
-from art_mirror.detection import DetectorError
+from art_mirror.detection import CAMERA_ENTRY_ALLOWED_MISSES, DetectorError
 from art_mirror.opencv_detector import OpenCVBackgroundDetector, OPENCV_DETECTORS
-from art_mirror.state_machine import Mode, Presence
+from art_mirror.state_machine import Mode, Presence, StateMachine
 
 HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 HAS_OPENCV = HAS_NUMPY and importlib.util.find_spec("cv2") is not None
@@ -48,9 +48,9 @@ class OpenCVDetectorTests(unittest.TestCase):
         self.assertIs(detector.observe(scene(7000), mode=Mode.GALLERY).presence, Presence.ABSENT)
         return detector
 
-    def test_default_threshold_is_65_percent(self):
+    def test_default_threshold_is_63_percent(self):
         detector = OpenCVBackgroundDetector()
-        self.assertEqual(detector._minimum, 65.0)
+        self.assertEqual(detector._minimum, 63.0)
         self.assertEqual(detector._backend_name, "opencv-absdiff")
 
     def test_all_models_gate_small_and_large_motion(self):
@@ -124,6 +124,80 @@ class OpenCVDetectorTests(unittest.TestCase):
         for ms, level in ((12500, 10), (12750, 150), (13000, 10)):
             self.assertIs(detector.observe(scene(ms, foreground=level),
                                           mode=Mode.GALLERY).presence, Presence.PRESENT)
+
+    def test_entry_hysteresis_and_single_miss_confirm_with_fresh_positive(self):
+        detector = self.calibrate("opencv-absdiff")
+        state = StateMachine(entry_allowed_misses=CAMERA_ENTRY_ALLOWED_MISSES)
+        # Below 63 cannot initiate; after starting, 58% suffices.
+        areas = (62, 63, 59, 56, 58, 60)
+        with patch.object(detector, "_measure_foreground",
+                          side_effect=[(area, area) for area in areas]):
+            for i, area in enumerate(areas):
+                obs = detector.observe(scene(7250+i*250), mode=Mode.GALLERY)
+                expected = Presence.ABSENT if i in (0, 3) else Presence.PRESENT
+                self.assertIs(obs.presence, expected, area)
+                mode = state.update(obs.presence, now=obs.observed_at_seconds,
+                                    camera_available=True)
+                self.assertIs(mode, Mode.MIRROR if i == 5 else Mode.GALLERY)
+
+    def test_second_miss_requires_full_threshold_again(self):
+        detector = self.calibrate("opencv-absdiff")
+        areas = (65, 56, 59, 57, 61, 63)
+        with patch.object(detector, "_measure_foreground",
+                          side_effect=[(area, area) for area in areas]):
+            for i, expected in enumerate((True, False, True, False, False, True)):
+                obs = detector.observe(scene(7250+i*250), mode=Mode.GALLERY)
+                self.assertIs(obs.presence, Presence.PRESENT if expected else Presence.ABSENT)
+
+    def test_gap_and_reset_discard_hysteresis_candidate(self):
+        detector = self.calibrate("opencv-absdiff")
+        with patch.object(detector, "_measure_foreground", return_value=(65, 65)):
+            self.assertIs(detector.observe(scene(7250), mode=Mode.GALLERY).presence,
+                          Presence.PRESENT)
+        with patch.object(detector, "_measure_foreground", return_value=(59, 59)):
+            self.assertIs(detector.observe(scene(8000), mode=Mode.GALLERY).presence,
+                          Presence.UNKNOWN)
+            self.assertIs(detector.observe(scene(8250), mode=Mode.GALLERY).presence,
+                          Presence.ABSENT)
+        with patch.object(detector, "_measure_foreground", return_value=(65, 65)):
+            detector.observe(scene(8500), mode=Mode.GALLERY)
+        detector.reset()
+        with patch.object(detector, "_measure_foreground", return_value=(59, 59)):
+            self.assertIs(detector.observe(scene(8750), mode=Mode.GALLERY).presence,
+                          Presence.UNKNOWN)
+            self.assertIs(detector.observe(scene(9000), mode=Mode.GALLERY).presence,
+                          Presence.ABSENT)
+
+    def test_one_deliberate_motion_then_stillness_can_confirm_reentry(self):
+        detector = self.calibrate("opencv-absdiff")
+        detector.observe(scene(8000, foreground=150), mode=Mode.MIRROR)
+        detector.reset()
+        detector.observe(scene(12000, foreground=150), mode=Mode.GALLERY)
+        state = StateMachine(entry_allowed_misses=CAMERA_ENTRY_ALLOWED_MISSES)
+        # A single central change above the new 8% threshold starts a
+        # candidate; the remaining samples only need nearby foreground.
+        with patch.object(detector, "_motion_percent", side_effect=(7.9, 8.0)) as motion:
+            with patch.object(detector, "_measure_foreground", return_value=(66, 66)):
+                for i in range(6):
+                    obs = detector.observe(scene(12250+i*250, foreground=150),
+                                           mode=Mode.GALLERY)
+                    self.assertIs(obs.presence, Presence.ABSENT if i == 0 else Presence.PRESENT)
+                    mode = state.update(obs.presence, now=obs.observed_at_seconds,
+                                        camera_available=True)
+                    self.assertIs(mode, Mode.MIRROR if i == 5 else Mode.GALLERY)
+            self.assertEqual(motion.call_count, 2)
+
+    def test_latched_far_motion_cannot_start_reentry(self):
+        detector = self.calibrate("opencv-absdiff")
+        detector.observe(scene(8000, foreground=150), mode=Mode.MIRROR)
+        detector.reset()
+        detector.observe(scene(12000, foreground=150), mode=Mode.GALLERY)
+        with patch.object(detector, "_measure_foreground", return_value=(62, 62)):
+            with patch.object(detector, "_motion_percent", return_value=100) as motion:
+                for i in range(5):
+                    self.assertIs(detector.observe(scene(12250+i*250), mode=Mode.GALLERY).presence,
+                                  Presence.ABSENT)
+                motion.assert_not_called()
 
     def test_models_retained_across_mode_and_camera_changes(self):
         for backend in OPENCV_DETECTORS:

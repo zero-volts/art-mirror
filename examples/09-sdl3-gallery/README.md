@@ -24,6 +24,28 @@ PYTHONPATH=src python3.13 -m art_mirror --renderer sdl3 --windowed \
 
 Check that the two fixture images alternate every two seconds; close with Esc or Ctrl+C. If using a different Python executable, substitute it. Compare the output with `--renderer sdl2` in a separate process.
 
+## Digital mat preview (T25)
+
+```bash
+PYTHONPATH=src .venv/bin/python -m art_mirror --renderer sdl3 --windowed \
+  --config examples/09-sdl3-gallery/config-mat.json
+```
+
+The separate sample enables adaptive edge mat color with a dark solid fallback
+and 5% short-side margin. Set `color_mode` to `solid` for the exact configured
+`color`, `adaptive` for the subdued artwork-derived color, or `adaptive_edges`
+for smooth extensions of the four edges. The native
+smoke test also verifies adaptive color changes, transparent fallback
+and black output at all three rotations, plus independent edge color
+projection, mirror bypass and restoration. Change the sample locally to try
+other colors and margins;
+no need to edit the production config. Enabled mat always uses contain,
+even if the configured fit is cover or auto. The native smoke test checks
+all four marked source edges, mat edges, mirror bypass, restoration and
+black fallback at rotations 0, 90 and 270 with all three configured fit modes. Test physical Pi presentation only
+after the current stability workload; compare gallery resources with mat
+enabled versus disabled using the same collection and run configuration.
+
 ## Pi Wayland fullscreen over SSH
 
 Transfer the updated `src/`, `tests/` and `examples/` directories; do not overwrite the target's local photos or gallery configuration, or copy a Mac virtual environment. The existing SDL3 and SDL3_image runtime packages from T06.0 are sufficient. Run the native smoke test on the Pi first.

@@ -27,6 +27,55 @@ class StateMachineTests(unittest.TestCase):
     def test_presence_confirmed_at_one_second(self):
         self.enter_mirror()
 
+    def test_entry_can_tolerate_one_absent_sample_but_end_positive(self):
+        self.machine = StateMachine(entry_allowed_misses=1)
+        for now, presence in ((0, Presence.PRESENT), (0.25, Presence.PRESENT),
+                              (0.5, Presence.ABSENT), (0.75, Presence.PRESENT)):
+            self.assertIs(self.update(presence, now), Mode.GALLERY)
+        self.assertIs(self.update(Presence.PRESENT, 1.0), Mode.MIRROR)
+
+    def test_absent_at_confirmation_boundary_cannot_enter(self):
+        self.machine = StateMachine(entry_allowed_misses=1)
+        for now in (0, 0.25, 0.5, 0.75):
+            self.update(Presence.PRESENT, now)
+        self.assertIs(self.update(Presence.ABSENT, 1), Mode.GALLERY)
+        self.assertIs(self.update(Presence.PRESENT, 1.25), Mode.MIRROR)
+
+    def test_second_miss_resets_even_when_not_consecutive(self):
+        self.machine = StateMachine(entry_allowed_misses=1)
+        for now, presence in ((0, Presence.PRESENT), (0.25, Presence.ABSENT),
+                              (0.5, Presence.PRESENT), (0.75, Presence.ABSENT)):
+            self.assertIs(self.update(presence, now), Mode.GALLERY)
+        self.assertIsNone(self.machine.confirmation_started_at)
+        self.enter_mirror(1)
+
+    def test_entry_tolerance_does_not_allow_unknown_gap_or_camera_loss(self):
+        for presence, now, camera_available in ((Presence.UNKNOWN, 0.5, True),
+                                                (Presence.ABSENT, 1.0, True),
+                                                (Presence.PRESENT, 0.5, False)):
+            with self.subTest(presence=presence, now=now, camera_available=camera_available):
+                self.machine = StateMachine(entry_allowed_misses=1)
+                self.update(Presence.PRESENT, 0)
+                self.update(Presence.ABSENT, 0.25)
+                self.assertIs(self.update(presence, now, camera_available), Mode.GALLERY)
+                self.assertIsNone(self.machine.confirmation_started_at)
+                self.enter_mirror(now + 0.25)
+
+    def test_entry_tolerance_never_changes_mirror_exit_policy(self):
+        self.machine = StateMachine(entry_allowed_misses=1)
+        self.enter_mirror()
+        for i in range(7):
+            self.update(Presence.ABSENT, 1.5+i*0.5)
+        self.update(Presence.PRESENT, 5)
+        for i in range(8):
+            self.assertIs(self.update(Presence.ABSENT, 5.25+i*0.5), Mode.MIRROR)
+        self.assertIs(self.update(Presence.ABSENT, 9.25), Mode.GALLERY)
+
+    def test_invalid_entry_miss_budget(self):
+        for value in (-1, True, 1.5, None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                StateMachine(entry_allowed_misses=value)
+
     def test_absence_in_gallery_does_not_switch(self):
         for now in range(10):
             self.assertIs(self.update(Presence.ABSENT, now), Mode.GALLERY)

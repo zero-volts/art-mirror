@@ -26,6 +26,7 @@ class MotionDiagnostics:
         self._confirmed = None
         self._interruptions = Counter()
         self._entries_confirmed = self._entries_presented = 0
+        self._tolerated_samples = 0
 
     def phase(self, name):
         now, cpu = self._clock(), self._cpu_clock()
@@ -74,11 +75,16 @@ class MotionDiagnostics:
             reason = reset if reset == "observation_gap" else (observation.reason or reset)
             self.interrupt(reason, at)
         started = state.confirmation_started_at
+        if (observation.presence is Presence.ABSENT and previous_start is not None
+                and started == previous_start and reset is None):
+            self._tolerated_samples += 1
+            LOG.info("Entry diagnostic: tolerated sample | reason=%s elapsed_ms=%.1f",
+                     observation.reason, (at - started) * 1000)
         if state.mode is Mode.MIRROR:
             self._entries_confirmed += 1
             self._confirmed = (self._first_candidate, at, self._clock())
             self._attempt = None
-            LOG.info("Entry diagnostic: confirmed | uninterrupted_ms=%.1f first_candidate_to_confirm_ms=%.1f",
+            LOG.info("Entry diagnostic: confirmed | confirmation_ms=%.1f first_candidate_to_confirm_ms=%.1f",
                      (at - previous_start) * 1000, (at - self._first_candidate) * 1000)
         elif started is not None and self._attempt != started:
             self._attempt = started
@@ -120,6 +126,7 @@ class MotionDiagnostics:
             "entries_confirmed": self._entries_confirmed,
             "entries_presented": self._entries_presented,
             "entry_interruptions": dict(self._interruptions),
+            "entry_tolerated_samples": self._tolerated_samples,
             "phases": phases,
             "observations": self._observations,
             "process_peak_rss_mib": rss / (1024 ** 2 if sys.platform == "darwin" else 1024),

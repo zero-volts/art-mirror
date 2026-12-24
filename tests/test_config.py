@@ -4,7 +4,7 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
-from art_mirror.config import Config, ConfigError, load_config
+from art_mirror.config import Config, ConfigError, MatConfig, load_config
 
 
 class LoadConfigTests(unittest.TestCase):
@@ -79,6 +79,44 @@ class LoadConfigTests(unittest.TestCase):
             with self.subTest(fit=fit):
                 self.write_config({"fit": fit})
                 with self.assertRaisesRegex(ConfigError, "fit"):
+                    load_config(self.path)
+
+    def test_mat_defaults_disabled(self):
+        self.write_config({})
+        self.assertEqual(load_config(self.path).mat, MatConfig())
+        self.assertFalse(load_config(self.path).mat.enabled)
+
+    def test_mat_config_parses_color_and_margin(self):
+        self.write_config({"mat": {"enabled": True, "color": "#aBc123", "margin_percent": 12.5}})
+        mat = load_config(self.path).mat
+        self.assertEqual(mat, MatConfig(True, "#ABC123", 12.5))
+        self.assertEqual(mat.rgb, (171, 193, 35))
+
+    def test_mat_partial_settings_and_endpoints(self):
+        for margin in (0, 30):
+            self.write_config({"mat": {"enabled": True, "margin_percent": margin}})
+            self.assertEqual(load_config(self.path).mat, MatConfig(True, "#EAE4D8", margin))
+
+    def test_adaptive_mat_color_mode(self):
+        self.write_config({"mat": {"enabled": True, "color_mode": "adaptive", "color": "#000000"}})
+        self.assertEqual(load_config(self.path).mat, MatConfig(True, "#000000", 10, "adaptive"))
+        self.assertEqual(MatConfig().color_mode, "solid")
+
+    def test_adaptive_edges_mat_color_mode(self):
+        self.write_config({"mat": {"enabled": True, "color_mode": "adaptive_edges"}})
+        self.assertEqual(load_config(self.path).mat.color_mode, "adaptive_edges")
+
+    def test_invalid_mat_values(self):
+        for mat in (None, True, [], "true", {"enabled": 1}, {"color": "#abc"},
+                    {"color": "#12345678"}, {"color": 123}, {"color": "#XYZ000"},
+                    {"margin_percent": -1}, {"margin_percent": 31},
+                    {"margin_percent": True}, {"margin_percent": "10"},
+                    {"margin_percent": float("inf")}, {"margin_percent": float("nan")},
+                    {"margin_percent": 10**400}, {"unknown": 1}, {"color_mode": "auto"}, {"color_mode": None},
+                    {"color_mode": True}, {"color_mode": []}):
+            with self.subTest(mat=mat):
+                self.write_config({"mat": mat})
+                with self.assertRaises(ConfigError):
                     load_config(self.path)
 
     def test_default_interval_with_custom_directory(self):

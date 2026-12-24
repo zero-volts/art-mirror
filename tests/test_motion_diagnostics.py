@@ -39,7 +39,7 @@ class MotionDiagnosticsTests(unittest.TestCase):
             diag.frame(Mode.MIRROR, None, 0.0)
             time[0] = 4.81
             diag.finish()
-        self.assertTrue(any("uninterrupted_ms=500.0" in line for line in logs.output))
+        self.assertTrue(any("confirmation_ms=500.0" in line for line in logs.output))
         self.assertTrue(any("first_candidate_to_confirm_ms=1750.0" in line for line in logs.output))
         self.assertTrue(any("decision_to_present_ms=800.0" in line for line in logs.output))
         summary = json.loads(logs.output[-1].split("Motion diagnostics summary: ", 1)[1])
@@ -51,6 +51,26 @@ class MotionDiagnosticsTests(unittest.TestCase):
         self.assertAlmostEqual(summary["observations"]["gallery"]["mean_analysis_ms"], 10)
         self.assertEqual(summary["observations"]["mirror"]["skipped"], 1)
         self.assertAlmostEqual(summary["phases"]["mirror"]["cpu_percent_one_core"], 10)
+
+    def test_tolerated_sample_is_not_an_interruption(self):
+        clock = [0.0]
+        diag = MotionDiagnostics(lambda: clock[0], lambda: 0.0)
+        state = StateMachine(entry_allowed_misses=1)
+        diag.phase("gallery")
+        with self.assertLogs("art_mirror.motion_diagnostics", level="INFO") as logs:
+            for i, present in enumerate((True, True, False, True, True)):
+                clock[0] = i * 0.25
+                obs = PresenceObservation(Presence.PRESENT if present else Presence.ABSENT,
+                                          i * 250_000_000, "test")
+                before = state.confirmation_started_at
+                state.update(obs.presence, now=clock[0], camera_available=True)
+                diag.entry_observation(obs, state, before)
+            self.assertIs(state.mode, Mode.MIRROR)
+            diag.finish()
+        summary = json.loads(logs.output[-1].split("Motion diagnostics summary: ", 1)[1])
+        self.assertEqual(summary["entry_tolerated_samples"], 1)
+        self.assertEqual(summary["entries_confirmed"], 1)
+        self.assertEqual(summary["entry_interruptions"], {})
 
     def test_fallback_does_not_claim_mirror_presented(self):
         time = [0.0]

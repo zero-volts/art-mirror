@@ -2,16 +2,39 @@
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from .geometry import (DEFAULT_AUTO_CROP_LIMIT_PERCENT, SUPPORTED_FITS,
-                       validate_auto_crop_limit_percent)
+                       validate_auto_crop_limit_percent, validate_mat_margin_percent)
 
 
 DEFAULT_INTERVAL_SECONDS = 600.0
 DEFAULT_ORDER = "random"
 DEFAULT_FIT = "cover"
+
+
+@dataclass(frozen=True)
+class MatConfig:
+    enabled: bool = False
+    color: str = "#EAE4D8"
+    margin_percent: float = 10.0
+    color_mode: str = "solid"
+
+    def __post_init__(self) -> None:
+        if type(self.enabled) is not bool:
+            raise ValueError("mat.enabled must be a boolean")
+        if not isinstance(self.color, str) or re.fullmatch(r"#[0-9a-fA-F]{6}", self.color) is None:
+            raise ValueError("mat.color must be a hexadecimal RGB color (#RRGGBB)")
+        if self.color_mode not in ("solid", "adaptive", "adaptive_edges"):
+            raise ValueError("mat.color_mode must be 'solid', 'adaptive' or 'adaptive_edges'")
+        object.__setattr__(self, "color", self.color.upper())
+        object.__setattr__(self, "margin_percent", validate_mat_margin_percent(self.margin_percent))
+
+    @property
+    def rgb(self) -> tuple[int, int, int]:
+        return tuple(int(self.color[index:index + 2], 16) for index in (1, 3, 5))
 
 
 @dataclass(frozen=True)
@@ -21,6 +44,7 @@ class Config:
     order: str = DEFAULT_ORDER
     fit: str = DEFAULT_FIT
     auto_crop_limit_percent: float = DEFAULT_AUTO_CROP_LIMIT_PERCENT
+    mat: MatConfig = MatConfig()
 
 
 class ConfigError(ValueError):
@@ -75,5 +99,15 @@ def load_config(path: Path) -> Config:
     except ValueError as error:
         raise ConfigError(f"{path}: {error}") from error
 
+    mat_data = data.get("mat", {})
+    if not isinstance(mat_data, dict):
+        raise ConfigError(f"{path}: mat must be a JSON object")
+    if set(mat_data) - {"enabled", "color", "margin_percent", "color_mode"}:
+        raise ConfigError(f"{path}: unknown mat setting")
+    try:
+        mat = MatConfig(**mat_data)
+    except ValueError as error:
+        raise ConfigError(f"{path}: {error}") from error
+
     return Config(images_directory=images_directory, interval_seconds=interval, order=order,
-                  fit=fit, auto_crop_limit_percent=crop_limit)
+                  fit=fit, auto_crop_limit_percent=crop_limit, mat=mat)

@@ -7,7 +7,7 @@ from typing import Callable, Optional
 
 from .app import GalleryPlayback
 from .capture import Capture, CaptureError
-from .detection import DetectorError, FramePresenceDetector
+from .detection import CAMERA_ENTRY_ALLOWED_MISSES, DetectorError, FramePresenceDetector
 from .gallery import Gallery
 from .interactive import (InteractiveQuit, InteractiveRenderer, CAMERA_POLL_SECONDS,
                           FRAME_TIMEOUT_SECONDS, GALLERY_POLL_SECONDS)
@@ -42,7 +42,10 @@ class MotionApplication:
         self._clock, self._sleep = clock, sleep
         self._diagnostics = MotionDiagnostics(clock, time.process_time) if diagnostics else None
         self._playback = GalleryPlayback(gallery, renderer, interval_seconds, clock)
-        self._state = StateMachine(presence_seconds=0.5, absence_seconds=4.0)
+        self._state = StateMachine(presence_seconds=1.0, absence_seconds=4.0,
+                                   entry_allowed_misses=CAMERA_ENTRY_ALLOWED_MISSES)
+        LOG.info("Motion entry policy: confirmation=1.0 s allowed_misses=%d inactivity=4.0 s",
+                 CAMERA_ENTRY_ALLOWED_MISSES)
         self._capture: Optional[Capture] = None
         self._displayed_mode = Mode.GALLERY
         self._last_frame = self._last_evidence = 0.0

@@ -7,6 +7,10 @@ from .capture import VideoFrame
 from .state_machine import Mode, Presence
 
 
+# Camera entry confirmation and hysteresis share the same bounded miss budget.
+CAMERA_ENTRY_ALLOWED_MISSES = 1
+
+
 @dataclass(frozen=True)
 class PresenceObservation:
     """Fresh evidence in the host monotonic clock domain, not a mode request."""

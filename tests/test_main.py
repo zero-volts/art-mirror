@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from art_mirror import __main__ as cli
 from art_mirror.gallery import Gallery
+from art_mirror.config import MatConfig
 
 
 class MainTests(unittest.TestCase):
@@ -59,8 +60,22 @@ class MainTests(unittest.TestCase):
             self.assertEqual(cli.main(self.args("--renderer", "sdl3", "--windowed")), 0)
         self.renderer.assert_not_called()
         sdl3.assert_called_once_with(fullscreen=False, rotation=0, fit="cover",
-                                     auto_crop_limit_percent=40.0)
+                                     auto_crop_limit_percent=40.0, mat=MatConfig())
         self.assertIs(self.application.call_args.args[1], sdl3.return_value)
+
+    def test_enabled_mat_requires_sdl3(self):
+        self.config.write_text(json.dumps({"mat": {"enabled": True}}), encoding="utf-8")
+        with self.assertLogs(cli.__name__, level="ERROR") as logs:
+            self.assertEqual(cli.main(self.args()), 1)
+        self.assertIn("requires --renderer sdl3", logs.output[0])
+        self.renderer.assert_not_called()
+
+    def test_mat_passed_to_sdl3(self):
+        self.config.write_text(json.dumps({"mat": {"enabled": True, "color": "#123456",
+                                                   "margin_percent": 20}}), encoding="utf-8")
+        with patch.object(cli, "SDL3Renderer") as sdl3:
+            self.assertEqual(cli.main(self.args("--renderer", "sdl3", "--windowed")), 0)
+        self.assertEqual(sdl3.call_args.kwargs["mat"], MatConfig(True, "#123456", 20))
 
     def test_motion_composes_sdl3_and_passes_bounded_duration(self):
         with patch.object(cli, "SDL3Renderer") as sdl3, patch.object(cli, "OpenCVBackgroundDetector") as detector, \
@@ -96,13 +111,13 @@ class MainTests(unittest.TestCase):
                 self.assertEqual(cli.main(args), 0)
                 self.assertIsNone(motion.call_args.args[3])
 
-    def test_default_motion_uses_opencv_at_65_percent(self):
+    def test_default_motion_uses_opencv_at_63_percent(self):
         with patch.object(cli, "SDL3Renderer"), patch.object(cli, "OpenCVBackgroundDetector") as detector, \
                 patch.object(cli, "MotionApplication") as motion:
             motion.return_value.run.return_value = 0
             args = self.args("--motion", "--renderer", "sdl3", "--duration", "2")
             self.assertEqual(cli.main(args), 0)
-            detector.assert_called_once_with(backend="opencv-absdiff", foreground_percent=65)
+            detector.assert_called_once_with(backend="opencv-absdiff", foreground_percent=63)
             self.assertIs(motion.call_args.args[3], detector.return_value)
             detector.side_effect = cli.DetectorError("Missing OpenCV")
             self.assertEqual(cli.main(args), 0)

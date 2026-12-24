@@ -3,18 +3,20 @@
 import logging
 import math
 
-from .detection import DetectorError, PresenceObservation
+from .detection import CAMERA_ENTRY_ALLOWED_MISSES, DetectorError, PresenceObservation
 from .state_machine import Mode, Presence
 
 LOG = logging.getLogger(__name__)
 OPENCV_DETECTORS = ("opencv-absdiff", "opencv-mog2", "opencv-knn")
 DEFAULT_DETECTOR = "opencv-absdiff"
-DEFAULT_FOREGROUND_PERCENT = 65.0
+DEFAULT_FOREGROUND_PERCENT = 63.0
 BACKGROUND_STARTUP_TIMEOUT_SECONDS = 12.0
 ADAPTIVE_LEARNING_RATE = 0.001
 SECOND = 1_000_000_000
 PERIOD = SECOND // 4
 MAX_GAP = SECOND // 2
+ENTRY_HYSTERESIS_PERCENT = 5.0
+REENTRY_MOTION_PERCENT = 8.0
 
 
 class OpenCVBackgroundDetector:
@@ -65,8 +67,13 @@ class OpenCVBackgroundDetector:
         self._seed = []
         self._seed_started = None
         self._clear_started = None
+        self._reset_entry_candidate()
         self._last_gate = None
         self._last_gate_log_ns = None
+
+    def _reset_entry_candidate(self):
+        self._entry_candidate = False
+        self._entry_misses = 0
 
     def _sample(self, frame, size):
         cv2, np = self._cv2, self._np
@@ -141,27 +148,50 @@ class OpenCVBackgroundDetector:
             return PresenceObservation(Presence.UNKNOWN, now, "motion_baseline")
 
         percent, raw_percent = self._measure_foreground(image)
+        motion = None
         if not self._armed:
-            # Rearm after half a second below a lower threshold, or allow
-            # deliberate sustained movement while a nearby person remains.
+            # Clear the latch only after a sustained retreat. Deliberate motion
+            # can start a new candidate without requiring an empty scene.
             if percent < self._minimum * 0.75:
                 if self._clear_started is None:
                     self._clear_started = now
                 elif now - self._clear_started >= MAX_GAP:
                     self._armed = True
+                    LOG.info("Entry rearmed: foreground cleared | region=%.1f%%", percent)
             else:
                 self._clear_started = None
-        large = percent >= self._minimum
-        accepted = large and (self._armed or
-                              self._motion_percent(image[10:50, 10:70],
-                                                   previous[10:50, 10:70]) >= 18)
+
+        # A candidate must start at the full threshold. Once started, allow
+        # a smaller region and one missed sample, matching the entry policy.
+        limit = max(self._minimum - ENTRY_HYSTERESIS_PERCENT, self._minimum * 0.75)
+        if self._entry_candidate:
+            accepted = percent >= limit
+            if not accepted:
+                self._entry_misses += 1
+                if self._entry_misses > CAMERA_ENTRY_ALLOWED_MISSES:
+                    self._reset_entry_candidate()
+        else:
+            accepted = percent >= self._minimum
+            if accepted and not self._armed:
+                motion = self._motion_percent(image[10:50, 10:70],
+                                              previous[10:50, 10:70])
+                accepted = motion >= REENTRY_MOTION_PERCENT
+                if accepted:
+                    LOG.info("Entry reactivation candidate: region=%.1f%% motion=%.1f%%",
+                             percent, motion)
+            if accepted:
+                self._entry_candidate = True
+
         reason = ("foreground_accepted" if accepted else
-                  "foreground_latched" if large else "foreground_rejected")
+                  "foreground_latched" if percent >= self._minimum else "foreground_rejected")
         if (reason != self._last_gate or self._last_gate_log_ns is None
                 or now - self._last_gate_log_ns >= 2 * SECOND):
             raw = "" if raw_percent is None else f" raw={raw_percent:.1f}%"
-            LOG.info("Foreground gate: region=%.1f%%%s limit=%.1f%% result=%s armed=%s backend=%s",
-                     percent, raw, self._minimum, reason, self._armed, self._backend_name)
+            movement = "" if motion is None else f" motion={motion:.1f}%"
+            LOG.info("Foreground gate: region=%.1f%%%s limit=%.1f%% hold=%.1f%% result=%s "
+                     "armed=%s candidate=%s misses=%d%s backend=%s",
+                     percent, raw, self._minimum, limit, reason, self._armed,
+                     self._entry_candidate, self._entry_misses, movement, self._backend_name)
             self._last_gate, self._last_gate_log_ns = reason, now
         return PresenceObservation(Presence.PRESENT if accepted else Presence.ABSENT, now, reason)
 
@@ -180,6 +210,7 @@ class OpenCVBackgroundDetector:
             self._last_sample_ns = None
             self._next_sample_ns = now
             self._clear_started = None
+            self._reset_entry_candidate()
             if mode is Mode.MIRROR:
                 self._armed = False
         if now < self._next_sample_ns:
@@ -190,12 +221,14 @@ class OpenCVBackgroundDetector:
         if stale:
             self._previous = None
             self._clear_started = None
+            self._reset_entry_candidate()
         self._last_sample_ns = now
         size = (80, 60) if mode is Mode.GALLERY else (160, 120)
         if mode is Mode.GALLERY and self._background is not None and geometry != self._geometry:
             raise DetectorError("Gallery camera geometry changed; restart with an empty scene")
         if frame.width < size[0] or frame.height < size[1]:
             self._previous = None
+            self._reset_entry_candidate()
             return PresenceObservation(Presence.UNKNOWN, now, "unsupported_geometry")
 
         try:

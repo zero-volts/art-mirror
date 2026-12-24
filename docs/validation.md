@@ -1633,3 +1633,437 @@ passed. No Raspberry Pi run, commit or push in this cleanup. Historical
 results above remain evidence of prior revisions; retired diagnostic
 commands are not executable in the current checkout. Dedicated KMSDRM
 stability and Pi Zero 2 W acceptance remain pending.
+
+## T12/T13 — Console boot baseline (2026-12-21)
+
+Owner reported completing the persistent console-boot setup using
+`systemctl set-default multi-user.target` and reboot. Post-boot command
+output has not yet been supplied, so display-manager inactivity, SSH,
+DRM availability and resource baseline are pending confirmation. The
+existing desktop installation is retained; this is not OS Lite validation.
+The [console-boot stability procedure](../examples/14-motion-integration/README.md#preferred-stability-test--boot-to-console-t12t13)
+records a controlled 120-second absdiff/65% lightweight KMSDRM retest
+without desktop recovery timers, including kernel and display-manager
+journals. No physical run or root cause is established yet.
+
+
+### T12.1 — Initial console-boot motion retest (2026-12-21)
+
+The owner supplied the final application log for a bounded 120-second
+absdiff/65% lightweight run after configuring console boot. Initial
+launch failed with exit 127 because the relative venv interpreter could
+not be found; the subsequent launch completed with exit 0 and logged
+camera closure. The trailing shell message `timeout:: command not found`
+appeared after the successful exit status and is not an application
+failure; its exact cause is not established.
+
+- Two confirmed entries, both presented, no entry interruptions.
+- Gallery phase: 92.852 s, 455 frames, 363 analysis samples,
+  8.34% CPU of one core, 3.747 ms mean analysis and 404.29 ms maximum
+  observation gap.
+- Mirror phase: 24.051 s, 363 frames, 98 analysis samples,
+  24.47% CPU of one core, 3.274 ms mean analysis and 272.14 ms maximum
+  observation gap. About 15.09 captured frames per phase second,
+  not independently measured displayed FPS.
+- Both phases reported zero observation gaps over 500 ms. Profile switch
+  phases totaled 1.466 s to mirror and 1.862 s to gallery.
+- Process peak RSS 174.61 MiB versus 133.78 MiB in the prior 65% run.
+  This is a peak comparison, not evidence of a leak; sample RSS over time
+  during the longer run.
+- Oversized JPEG resized from 1920x2644 to 1487x2048 and presented
+  according to the log.
+- The supplied final excerpt contains no pageflip errors, but the full
+  application log, kernel/display-manager journals, post-boot service
+  states and visual observations have not been supplied. Confirm these
+  before declaring T12.1 fully passed or attributing the prior KMSDRM
+  incident to the desktop.
+
+Next: confirm visual behavior and journal evidence, then repeat in the
+same configuration for 30 minutes, recording repeated transitions,
+CPU/RSS over time, temperature, errors and normal shutdown.
+
+
+## T12.2 — 30-minute console-boot motion stability run (2026-12-22)
+
+Reviewed the six owner-supplied log/report files from the Pi 3B+/C920
+run (22:27:57–22:58:03 local time, 1800.000 s of measured runtime).
+SDL 3.2.10/SDL_image 3.2.4, KMSDRM/OpenGL, native 1600x900 output,
+rotation 90°, ten local images, sequential order, 30 s interval, cover
+fit with 40% crop limit, OpenCV 4.10.0 absdiff fixed reference (65%,
+one thread, OpenCL disabled), 320x240 YUY2/5 gallery and 640x480
+YUY2/15 mirror. This is the pre-mat runtime, not a mat or systemd test.
+
+| Metric | Result |
+|---|---:|
+| Exit status | 0 |
+| Confirmed / presented entries | 10 / 10 |
+| Completed mirror sessions / same-artwork restorations | 10 / 10 |
+| Artwork presentations (including initial, excluding restores) | 48 |
+| Mirror session FPS range | 14.99–15.01 |
+| Confirmed entry to first presentation | 690.9–850.0 ms (mean 772.1 ms) |
+| Gallery / mirror phase CPU (one core) | 6.58% / 26.83% |
+| Overall CPU from summed phase times (one core) | 9.46% |
+| Gallery / mirror mean analysis | 3.09 / 3.60 ms |
+| Gallery / mirror gaps over 500 ms | 8 / 0 |
+| Gallery / mirror maximum observation gap | 1084.36 / 273.01 ms |
+| Process peak RSS (application diagnostic) | 186.77 MiB |
+| RSS after first 10 s / last sample | 119.56 / 140.61 MiB |
+| Maximum sampled RSS (10 s cadence) | 156.17 MiB |
+| Minimum available system RAM | 587.61 MiB |
+| Maximum sampled temperature | 37.014 °C |
+| Swap used (all samples and after exit) | 0 MiB |
+
+The application logged no warnings, errors, exceptions or pageflip
+failures; final camera closure was logged. Kernel and display-manager
+reports both contained "No entries". No startup service-state report
+was supplied, so desktop inactivity is not independently established
+and the earlier pageflip failure's cause remains unproven. The process
+PID was unchanged across all 180 samples. RSS increased during warmup
+and later fluctuated around 130–144 MiB, with the final sample at
+140.61 MiB; this does not demonstrate an ongoing leak, but the higher
+186.77 MiB transient peak and longer-run behavior require monitoring.
+System available RAM after exit was 709 MiB. The 10-second CPU samples
+are lifetime averages, not instantaneous load. No physical Zero 2 W
+test has been performed.
+
+**Detection responsiveness remains open.** The owner reported slow
+activation even very close to the camera, including hand movement.
+There were 39 interrupted entry confirmations: 31 foreground_rejected
+and 8 foreground_latched. Examples:
+
+- 22:41:32–22:41:41: several accepted samples (up to 77.0%) interleaved
+  with rejected samples; confirmation interrupted repeatedly after
+  about 204–802 ms before the eventual entry.
+- 22:38:03–22:39:00: large foreground repeatedly rejected by the reentry
+  latch (armed=False); accepted samples also occurred, but did not
+  sustain confirmation. The next confirmed entry was at 22:41:41.
+- 22:44:21–22:45:02: intermittent accepted samples even up to 78.8%,
+  repeatedly interrupted by both rejection and latch, then confirmed.
+
+These are illustrative intervals, not measured approach-to-screen
+latencies: physical movements and distances were not timestamped.
+Current code requires uninterrupted PRESENT observations for one
+second; after leaving mirror mode, rearming requires 0.5 s below
+48.75% foreground or at least 18% central inter-frame motion for each
+accepted sample while the foreground is at least 65%. Both the strict
+size gate and the reentry policy can therefore suppress detection.
+Fixed-reference foreground values also rose from near zero initially
+to roughly 52% at the end; no empty-scene label is available, so
+lighting/reference drift is a hypothesis, not a confirmed cause.
+
+The bounded runtime completed successfully, with no observed
+render/capture crash, but interaction acceptance remains pending.
+Recommended next: isolate size-threshold flicker and reentry behavior,
+log motion strength and rearm transitions, compare a bounded temporal
+confirmation/hysteresis policy against the 65% baseline, and verify
+measured near/far, stationary and deliberate reentry scenarios. Keep
+the four-second mirror inactivity rule and camera failure behavior.
+Then repeat the longer stability run. No runtime code or device
+configuration was changed as part of this review.
+
+
+## T12.3 — Camera entry responsiveness candidate
+
+Implemented on the Mac after T12.2. Local source inspection establishes
+that the previous live composition used 500 ms strict confirmation
+(the generic controller default was one second); the new candidate
+uses one second, full threshold 65%, 60% hold threshold at the default
+configuration, and at most one negative sample per attempt. A second
+negative, unknown evidence, stale gap or camera loss cancels entry;
+a positive final sample is mandatory. The previous 18% continuous
+reentry motion gate is replaced by an 8% central motion onset with the
+full foreground threshold, followed by nearby foreground confirmation.
+Four-second exit, capture profiles, frame dimensions, analysis cadence,
+OpenCV operations, and failure fallback are unchanged. No added
+dependency or frame history. Diagnostics record tolerated samples,
+reactivation onset/motion and rearming; confirmation_ms replaces the
+historical uninterrupted_ms label.
+
+Mac project venv: 397 unit tests passed (12 new), including synthetic
+threshold sequences, a single missed sample, second miss reset, gap and
+unknown resets, stationary/reentry behavior, no distant reentry, and
+unchanged mirror exit/fallback. Existing integrated fake-capture and
+native OpenCV synthetic tests pass. Actual Pi responsiveness, false
+activation rates and resource impact have not yet been measured.
+The longer confirmation is a deliberate trial, not a claim of faster
+end-to-end response. No Pi deployment, configuration change or commit.
+See the [T12.3 physical procedure](../examples/14-motion-integration/README.md#t123--entry-responsiveness-validation).
+
+### T12.3 — Physical responsiveness review (2026-12-22)
+
+Reviewed the supplied six-minute Pi 3B+/C920 application log
+(23:17:40–23:23:40) with the new policy confirmed at startup. Owner
+reports delayed frontal approach response (approximately 1–2 seconds)
+and missed lateral movement at close range until turning/moving the
+head. The exact timestamps/distances of individual physical actions
+were not marked.
+
+- Exit 0, final camera closure, nine confirmed and presented entries,
+  nine completed mirror sessions at 14.99–15.00 FPS, no logged
+  warnings/errors. One interrupted confirmation and one tolerated
+  negative sample; five reactivation candidates logged.
+- Successful confirmation duration: mean 1134.1 ms (1001.6–1399.7 ms).
+  Confirmation-to-presentation: mean 810.5 ms (736.2–861.2 ms).
+  Mean sum 1944.6 ms, excluding time before the successful candidate.
+  One interrupted attempt at 23:18:46 delayed the first-candidate to
+  presentation metric to 12181.4 ms; this is not a timestamped user
+  approach latency. Other eight first-candidate to presentation times
+  ranged from 1799.6–2254.6 ms.
+- Extended intervals of foreground rejection despite corrected region
+  readings around 51–58% (e.g. 23:22:10–23:23:08), below the 65% entry
+  threshold. At 23:21:29–23:21:37 corrected region was around 58% while
+  raw coverage was 92–94%; the next accepted reactivation reached 69.1%
+  with 43.6% central motion. Raw and compensated connected region
+  measures are not equivalent to distance. This illustrates the
+  coverage gate limitation independently of confirmation timing;
+  the exact user action at that moment is unknown.
+- Gallery/mirror CPU 7.32/26.92% of one core; peak RSS 187.46 MiB;
+  mean analysis 3.37/3.62 ms; one gallery gap over 500 ms (maximum
+  1085.95 ms), none in mirror. No kernel or resource sampling report
+  was supplied for this run.
+
+Responsiveness acceptance remains open. Recommend a controlled diagnostic
+comparison at 55% with the current policy (do not adopt it as default:
+prior trials found excessive range at 55%), then evaluate shorter
+confirmation and alternative spatial evidence separately. Also evaluate
+a single continuous VGA capture session with 4 Hz gallery analysis
+against the current two-profile camera reopen design: it could remove
+most of the observed profile-switch delay, but idle capture cost and
+detector calibration geometry must be validated on target hardware.
+Do not attribute the missed movements to CPU saturation. No runtime
+changes made during this review.
+
+### T12.3 — Provisional threshold decision and deferral
+
+The owner reports that the 55% trial immediately detected at about
+80–100 cm, but lateral movement around 60 cm still required additional
+movement. No timestamped log or quantitative metrics were supplied for
+that trial. The owner selected 60% as the provisional development
+default and requested deferral of further proximity work. No 60% physical
+acceptance data has been supplied. This sets 55% hold and 45% rearm;
+one-second confirmation, one tolerated negative sample, 8% reentry
+motion threshold, four-second mirror exit, and capture profiles are
+unchanged. CLI override remains available. Updated the detector default,
+unit expectations, and dedicated service argument. Mac project venv:
+397 tests passed. Resume T14.1 manual service validation; retain spatial
+discrimination and shorter/persistent-capture latency evaluation under
+T12.4. No Pi deployment or service configuration changed by this review.
+
+## T14.1 — Initial systemd deployment candidate (2026-12-22)
+
+Prepared `deploy/systemd/art-mirror@.service` and its deployment guide
+on the Mac while the Pi stability test was running. The template uses the
+existing non-root account, console boot guard, known KMSDRM configuration,
+SIGINT cleanup, capped failure restarts and journald. No production Python
+code, Pi installation, global logging configuration or boot setting changed.
+Mac project venv regression suite: 374 tests passed. Diff whitespace check
+passed. systemd-analyze is unavailable on the Mac; native unit verification,
+actual device access outside an SSH session, service lifecycle, restart
+behavior, journal persistence and reboot acceptance remain pending on the Pi.
+
+
+### T14.1 — Owner-reported service test
+
+After receiving the manual systemd installation/start/stop procedure and
+full project synchronization command, the owner reported that the test
+worked well. Individual command outputs, service lifecycle details and
+journal evidence were not supplied; confirm these before marking the
+manual acceptance checklist complete. Boot enablement, reboot and
+unexpected failure recovery remain unverified.
+
+### T14.2 — Automatic boot test
+
+The owner reported successful execution of the enable-and-reboot
+procedure for the dedicated systemd service. Automatic startup is
+owner-confirmed on the Pi 3B+; individual service status, desktop state,
+and journal outputs were not supplied. Unexpected process termination,
+camera-absent fallback under systemd, restart limits and rollback are
+separate pending acceptance scenarios. No direct device changes were
+made from the Mac during this review.
+
+### T14.2 — Unexpected process termination
+
+The owner confirmed that the controlled one-time SIGKILL recovery test
+worked on the Pi. The service recovered according to the owner; the
+MainPID, NRestarts and journal outputs were not supplied, so restart
+timing and counters were not independently measured. Repeated-failure
+rate limiting, camera-absent startup, and rollback remain unverified.
+
+### T14.2 — Startup without camera
+
+The owner reported that the controlled startup-without-camera and
+camera restoration procedure worked. Gallery-only behavior and normal
+operation after reconnect/restart are owner-confirmed; exact journal
+output and restart counters were not supplied. The core dedicated
+service scenarios (manual operation, boot, single unexpected exit and
+camera-absent startup) are now owner-confirmed. Extended operation,
+failure-rate limiting, detailed journal evidence and rollback remain
+pending; resume visual mat validation without treating all deployment
+acceptance criteria as complete.
+
+## T25 — Digital mat initial implementation (2026-12-22)
+
+Implemented opt-in SDL3 mat with validated immutable config and pure inset
+geometry, preserving disabled output and bypassing mirror/black fallback.
+Default configuration and Raspberry Pi runtime were not changed.
+Mac venv: 385 unit tests passed (11 new). Native SDL 3.4.22 / SDL_image
+3.4.10 dummy/software gallery smoke test passed, including nine mat
+fit/rotation combinations checking rendered pixels, mirror bypass and
+artwork restoration. No physical display or camera used in these checks.
+Pi SDL 3.2 compatibility, visible aesthetics and resource impact remain
+pending. No new dependency, commit or push.
+
+
+### T25 — Preserve complete artwork with mat (2026-12-23)
+
+Owner reported cropped images and unreadable text at artwork borders
+during the initial physical mat test. The initial implementation applied
+the configured cover/auto fit inside a smaller inset, so cropping was
+expected with cover; distortion itself was not measured. Owner requests
+proportional, complete artwork within the mat. Revised SDL3 artwork draw
+to force contain when mat is enabled, independent of configured fit.
+Unframed gallery, mirror fitting, black fallback, rotation, margin and
+color retain previous behavior. No change to configuration or dependencies.
+
+Mac venv: all 399 unit tests passed (two additional renderer tests).
+Native SDL 3.4.22 / SDL_image 3.4.10 dummy/software smoke test passed:
+all four distinctly colored artwork edges remain visible across nine
+mat-enabled fit/rotation combinations; mirror bypass, restoration and
+black fallback also passed. Native output is not a physical display
+test. Corrected Pi visual acceptance (including poster text and
+different source aspect ratios) and performance comparison pending.
+No Pi deployment performed during this change.
+
+### T25 — Mat size feedback (2026-12-23)
+
+Owner supplied physical display photos of the revised contain mode.
+Artwork appears centered with the complete image extent, but the owner
+finds the vertical margins excessive, particularly for portraits and
+near-square concert posters. Local source dimensions were inspected:
+Marilyn 630x800, Dune 1012x1500, The Offspring 1179x1134, Linkin Park
+640x640. The existing geometry, for logical 900x1600 output, predicts
+respectively 720x914, 720x1067, 720x692 and 720x720 with a 10% mat;
+with a 5% mat it predicts 810x1028, 810x1200, 810x779 and 810x810.
+These are calculated dimensions, not physical pixel measurements.
+Recommend comparing the existing 5% margin setting before adding an
+adaptive mat policy. Near-square sources cannot fill portrait output
+without cropping, distortion or additional background. No change to
+rendering code or configuration; final visual acceptance remains open.
+
+Owner subsequently tested a black mat (`#000000`) with 3% margins on the
+physical display and reports improved appearance but excessive top and
+bottom space. Photos include Helloween (1920x2644) and a portrait print
+(1290x1800). Calculated complete-image sizes at logical 900x1600 are
+846x1165 and 846x1180 respectively; even with zero margin they are only
+900x1239 and 900x1255. This confirms a geometric aspect-ratio constraint,
+not an adjustable margin issue. Consider optional background treatments
+(e.g. solid or blurred artwork-derived background) separately from the
+mat without altering the original artwork. No implementation approved
+or made in this follow-up.
+
+### T25 — Configurable adaptive mat color (2026-12-23)
+
+Owner approved configurable solid/adaptive background color. Implemented
+`mat.color_mode` (default `solid`, optional `adaptive`) in SDL3. Adaptive
+mode samples up to 64 perimeter pixels on the decoded texture-bounded
+surface, ignores alpha below 128, and uses 75% of the mean RGB. Configured
+color remains the fallback for color-key surfaces, unreadable pixels or
+no sufficiently opaque samples. Cached RGB is reused on redraw and is
+committed only after successful presentation; mirror and black fallback
+remain unchanged. No geometry, original image, user config or dependency
+changes.
+
+Mac: 404 unit tests passed (five additional tests). Native dummy/software
+smoke test passed, including adaptive color changes and transparent
+fallback at 0/90/270 rotations as well as the existing fixed-mat and
+mirror checks. Local artwork palette samples at 3%: Marilyn #39886F,
+Dune #84765F, Helloween #2C1A1A, The Offspring #0E111C, Linkin Park
+#671B22, portrait print #5E5D56. These are computed RGB values, not
+physical display observations. Pi SDL3 3.2 runtime, visual acceptance
+and resource comparison pending. No Pi deployment, commit or push.
+
+Owner reports satisfaction with adaptive color appearance and proposes a
+further optional edge-adaptive treatment: extend independently sampled
+colors from the top, bottom, left and right artwork edges into the
+surrounding mat with smooth transitions. Preserve existing solid and
+single-color adaptive modes, artwork proportions and mirror behavior.
+Candidate approach: small interpolated background texture, generated per
+artwork/layout rather than per video frame. Design and implementation
+pending approval; no new runtime measurements supplied.
+
+### T25 — Adaptive edge extensions (2026-12-23)
+
+Owner approved the third `mat.color_mode` value `adaptive_edges`.
+Implemented independent 16-position edge profiles with shared corners,
+three-point smoothing (preserving endpoints), nearest-edge projection
+outside the artwork and smooth weighted interior blending for alpha.
+The already decoded surface is sampled at most 64 times, with duplicate
+coordinates eliminated. Configured color substitutes for low-alpha
+samples and is the solid fallback for color-key surfaces, read failures
+or entirely transparent sampled edges. Unlike single-color adaptive mode,
+no global darkening is applied. The texture is 64x64 RGBA32 (16 KiB pixel
+payload), renderer-limited, with linear scaling and the same rotation as
+artwork; no changes to contain geometry. Reuse it across gallery redraws;
+rebuild on changed edge profiles/layout, release on mirror entry, fallback,
+black and shutdown. No new dependencies or user configuration changes.
+
+Mac: 413 unit tests passed (nine additional tests). Native SDL3
+3.4.22/SDL_image 3.4.10 dummy/software smoke test passed for four distinct
+edge colors, original center, rotation at 0/90/270, mirror bypass,
+restoration, transparent fallback and black output, plus all preceding
+solid and adaptive checks. Unit tests also cover changing colors along an
+edge, corner continuity, texture caching/resizing, release and failed
+presentation cleanup/recovery. Native readback is not a physical screen
+or performance measurement. Pi SDL3 3.2/KMSDRM visual acceptance and
+resource impact remain pending. No Pi deployment, commit or push.
+
+### T25 — Owner visual acceptance on Raspberry Pi (2026-12-23)
+
+Owner reports the adaptive edge presentation integrates the artwork well
+regardless of its size and supplied four physical display photos: a
+vintage print, Marilyn Monroe, Man With a Mission and Dune. In the
+photographs, the pale/dark upper and lower extensions of Dune and the
+concert poster and the turquoise surround of Marilyn are visually
+consistent with the corresponding artwork edges. The complete artwork
+extent appears preserved; cables obscure small portions of the display
+in some photos. Visual acceptance recorded for the examples shown, not
+a quantitative pixel, latency, memory or CPU measurement. Recommended
+owner trial setting is adaptive_edges with 3% margin; existing solid and
+adaptive modes remain available. Actual settings were not supplied with
+the photographs. Mat-specific physical mirror round-trip and matched
+resource comparison remain open; no further visual changes requested.
+
+### Pre-commit review — runtime stability and digital mat (2026-12-23)
+
+Reviewed production imports, top-level symbols, example references, working
+configuration and documentation. No unreferenced production module or
+obsolete detector implementation was identified; retain SDL2 and the
+standalone diagnostics as reproducible baseline/validation tools. Restore
+the tracked SDL2-compatible gallery configuration and keep customized
+settings in an ignored local configuration. Exclude raw local benchmark
+output from version control. Correct the digital mat example to reference
+the existing synthetic JPEG/PNG fixtures, and update current runtime,
+service and mat status in the README, specification and architecture.
+Historical benchmark records and unresolved acceptance criteria are retained.
+
+Mac: all 413 application unit tests and 42 example unit tests passed (455
+combined). Native dummy/software SDL3 gallery, mirror and interactive
+transition checks passed; SDL3Capture synthetic YUY2/MJPG conversion passed.
+The documented adaptive-edge gallery CLI example discovered two fixtures,
+presented both and exited cleanly on SIGINT (130). No physical camera or
+Pi deployment was performed in this review; mat-specific resource impact,
+physical mirror round-trip and remaining service acceptance stay pending.
+
+### Provisional threshold adjustment (2026-12-23)
+
+Owner reports excessive activation distance at 60% and requests 63%.
+Updated detector/CLI default and dedicated systemd template to 63%; hold
+is 58% and rearm is 47.25% under the unchanged hysteresis and latch rules.
+One-second entry confirmation and four-second mirror inactivity remain
+unchanged. Updated threshold boundary tests and current documentation;
+older 60% and 65% measurements remain historical. All 413 application
+unit tests passed on Mac. No new physical distance measurements supplied;
+target retest remains open. The tracked config.json now explicitly
+includes the adaptive_edges mat preset with 3% margin, disabled for
+compatibility with the default SDL2 CLI. The existing local configuration
+is preserved. No target deployment performed.

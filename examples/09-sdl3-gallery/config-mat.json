@@ -1,0 +1,13 @@
+{
+    "images_directory": "../01-pysdl2/fixtures",
+    "interval_seconds": 5,
+    "order": "sequential",
+    "fit": "auto",
+    "auto_crop_limit_percent": 40,
+    "mat": {
+        "enabled": true,
+        "color_mode": "adaptive_edges",
+        "color": "#181818",
+        "margin_percent": 5
+    }
+}

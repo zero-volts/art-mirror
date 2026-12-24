@@ -1,12 +1,12 @@
 # Functional Specification — V0.1
 
-**Status:** gallery implemented; integrated validation pending.
+**Status:** gallery, experimental SDL3 camera-driven mirror, dedicated service and optional digital mat implemented. Target validation is ongoing.
 
 ## Scope
 
-Art Mirror is a local digital picture frame for an HDMI monitor. The V0.1 gallery is standalone and requires neither a camera nor an internet connection. Planned future functionality includes an electronic mirror mode with horizontally flipped live video and proximity activation.
+Art Mirror is a local digital picture frame for an HDMI monitor. The V0.1 gallery is standalone and requires neither a camera nor an internet connection. The optional electronic mirror mode adds horizontally flipped live video and camera-driven proximity activation.
 
-Manual SDL3 mirror preview and gallery/mirror switching with simulated detection are available separately for validation. Real proximity activation, physical integrated validation and dedicated startup remain pending. Implementation and validation evidence is maintained separately in [validation.md](validation.md).
+Manual SDL3 mirror preview and gallery/mirror switching with simulated detection remain available for isolated validation. Camera-driven transitions and console-boot stability have been demonstrated on Pi 3B+; core dedicated service scenarios and physical mat appearance are owner-confirmed. Range and lateral response, full service acceptance, mat resource impact and Zero 2 W testing remain open. Implementation and validation evidence is maintained separately in [validation.md](validation.md).
 
 ## Gallery Requirements
 
@@ -73,26 +73,39 @@ Results and limitations are documented in [validation.md](validation.md).
 
 ## Functional Requirements and Traceability
 
-FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-03–06 and FR-09 apply to later releases.
+FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-03–06 and FR-09 apply to later releases. FR-16 is an implemented optional gallery extension; FR-10–15 and FR-17 remain proposed future requirements, not MVP commitments.
 
 | ID | Requirement | Proposed Acceptance Criterion |
 |---|---|---|
 | FR-01 | Local JPEG/PNG image gallery. | Display only the artwork in fullscreen portrait mode, without text or visible UI during normal presentation. Use configurable cover, contain or auto fit without distortion. See AC-G01, AC-G02, AC-G04, AC-G12 and AC-G14. |
 | FR-02 | Automatic playback with configurable random (default) or sequential order, without repeats within a cycle; configurable interval defaulting to 600 s and direct transitions. | Show each artwork once per cycle, start a new cycle at the end and allow playback order and duration to be configured. See AC-G03, AC-G08, AC-G09, AC-G10 and AC-G11. |
 | FR-03 | Live webcam view. | Motion is visible on screen, and raising the right hand appears on the right side of the screen, as in a mirror. |
-| FR-04 | Camera-first motion/proximity detection. | Qualifying nearby motion in a calibrated approximate activation zone (target: about 60 cm from the screen) activates mirror mode after confirmation. Experimental camera integration uses 500 ms confirmation after calibration (previous baseline 1 s); configuration UI/JSON is deferred. Distant motion should not normally activate it; exact distance measurement is not required. |
+| FR-04 | Camera-first motion/proximity detection. | Qualifying nearby motion in a calibrated approximate activation zone (target: about 60 cm from the screen) activates mirror mode after confirmation. T12.3 camera integration uses a one-second confirmation with bounded tolerance for one negative sample after calibration (previous live baseline: 500 ms); configuration UI/JSON is deferred. Distant motion should not normally activate it; exact distance measurement is not required. |
 | FR-05 | Return to gallery. | Return to the gallery after 4 consecutive seconds without qualifying motion (configurable), even if a stationary person remains in view. New qualifying motion resets that interval. Restore the current artwork and begin a new full playback interval without advancing the collection. |
 | FR-06 | Stable mode switching. | Movement around the threshold does not cause rapid switching; use different entry/exit thresholds and temporal confirmation. |
 | FR-07 | Basic failure handling. | In the first release, invalid files do not stop the gallery; log the path and available cause. See AC-G05, AC-G06 and AC-G13. In the camera release, the gallery continues if the camera is unavailable, even if another presence detector reports a nearby person. |
 | FR-08 | Exit during development. | Pressing Esc closes the application and releases the display and, in later releases, the camera if active. See AC-G07. |
 | FR-09 | Dedicated device startup (later phase). | Once configured and rebooted, the device starts the application without intervention or a conventional desktop; a recovery procedure is available. |
 
+### FR-09 — Dedicated startup acceptance
+
+- Start the configured gallery/mirror process automatically after console
+  boot, without desktop or SSH login, using a non-root runtime account.
+- Capture application output in the system journal; support normal
+  stop/start/restart, graceful resource release and a reversible deployment.
+- Recover from unexpected process failures with bounded restart attempts;
+  camera unavailability must remain a gallery-only fallback, not a restart
+  trigger. Frozen-process detection and automatic camera reconnect are
+  separate future work.
+- Validate native service startup, reboot, recovery and rollback on the Pi
+  before accepting FR-09.
+
 ## Gallery and Mirror Interaction — Planned Requirements
 
 - Start in gallery mode. Enter mirror mode only after the presence condition is confirmed and live camera video is available.
 - Suspend gallery playback timing on entry to mirror mode and discard the elapsed artwork interval. Preserve the current artwork, playback order and collection progress; mirror frames do not count as artwork changes.
 - On return to gallery mode, restore that artwork and start a full new interval once it is displayed. Do not consume another item merely because of a mode transition. Existing invalid-image recovery applies if the artwork can no longer be displayed.
-- T11 uses the provisional 500 ms presence confirmation selected in T10.2c; the state-machine baseline remains 1 second for other compositions. Confirmation must represent sustained presence, not a single positive sample followed by silence. An observation gap exceeding the provisional configurable 0.5-second limit interrupts confirmation; validate this sampling policy during detector integration.
+- T12.3 evaluates one-second camera entry confirmation (replacing the T11 provisional 500 ms), starting at the provisional 63% foreground threshold and holding at 58% (five percentage points lower, clamped to at least 75% of the configured entry threshold). Allow at most one negative sample in an attempt and require a positive sample at confirmation; a second negative or unknown cancels the attempt. Confirmation must represent sustained presence, not a single positive sample followed by silence. Other compositions retain strict confirmation. An observation gap exceeding the provisional configurable 0.5-second limit interrupts confirmation; validate this sampling policy during detector integration.
 - Exit after 4 consecutive seconds without qualifying nearby motion (configurable); a stationary person does not keep the mirror active indefinitely. Each new qualifying motion resets the absence interval. Camera failure bypasses the absence delay: fall back to the gallery. If camera video is unavailable at startup, continue gallery-only operation; a presence sensor alone cannot provide mirror video.
 - Treat detection and video availability independently. Allow future alternative detection sources without changing the mode transition policy. An unavailable detector is not evidence of presence. Unknown observations cancel pending confirmation; T11 disables motion/mirror for the session after three seconds without usable detector evidence or on a detector error, restoring the gallery if needed. The optional T11.1a.1 fixed-background experiment allows up to 12 seconds for initial usable evidence while calibrating an empty scene; later evidence timeouts remain three seconds. A three-second no-frame timeout also triggers gallery fallback. Explicit camera removal/failure takes priority immediately. Restart to retry; automatic reconnection is deferred.
 - No physical sensor, automatic device reconnection, or multi-detector selection algorithm is required for the initial state controller.
@@ -102,7 +115,7 @@ FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-0
 | ID | Scenario | Expected result |
 |---|---|---|
 | AC-M01 | Start with a working camera and qualifying nearby motion. | Remain in gallery until the configured confirmation duration is met; then allow mirror mode. |
-| AC-M02 | Qualifying entry evidence stops before confirmation or movement resumes during absence confirmation. | Cancel the pending transition; no rapid mode toggling. |
+| AC-M02 | Qualifying entry evidence stops before confirmation or movement resumes during absence confirmation. | Cancel the pending transition on sustained loss (the camera entry policy tolerates one isolated negative sample) or resumed mirror movement; no rapid mode toggling. |
 | AC-M03 | Enter mirror mode partway through an artwork interval and later return. | Display the same artwork for a new full interval; normal ordering resumes without consuming items in mirror mode. |
 | AC-M04 | Camera unavailable at startup, or video fails during mirror mode. | Gallery remains active or is restored immediately, regardless of detector output; log the failure at the integration boundary. |
 | AC-M05 | Simulate equivalent presence signals from different detector sources. | Apply the same timing and camera-availability policy without a dependency on the detector implementation. |
@@ -137,9 +150,187 @@ FR-01, FR-02 and the gallery-related portions of FR-07/FR-08 apply to V0.1; FR-0
 
 - Identity recognition, video recording and surveillance.
 - Generative AI, advanced filters and gesture recognition.
-- Web dashboard, server-based image synchronization or museum APIs.
+- Mirror information overlays, controlled illumination, local web dashboard, server synchronization, remote updates/actions and Alexa integration; see the future feature backlog below.
+- Museum APIs and other third-party content sources unless separately approved.
 - Physical distance/presence sensors and automatic detector failover (future alternatives; evaluate independently from camera video).
 - Final enclosure design, physical finish and publication.
+
+## Future Feature Backlog — Proposals for Evaluation
+
+These ideas were requested for consideration on 2026-12-17. FR-16 has since
+been approved and implemented; the other proposals still require explicit
+scope approval. Complete remaining runtime, deployment and representative
+resource validation alongside the approved work. Each future feature
+requires its own specification, feasibility check and acceptance criteria. Priorities and effort are preliminary and
+may change with physical testing. The base gallery and mirror must remain
+usable offline and when new optional services or hardware are unavailable.
+
+| ID | Proposed feature | Initial effort | Recommendation |
+|---|---|---|---|
+| FR-10 | Information overlays in mirror mode (time, temperature, optional calendar). | Low for clock; low–medium for external data | Evaluate first; calendar is optional. |
+| FR-11 | Adjustable illumination to improve camera image quality. | Low for manual light; medium for automatic dimming | High visual value; start with lighting experiments. |
+| FR-12 | Local browser-based management page on the Raspberry Pi. | Medium | High practical value; establish the control surface before other integrations. |
+| FR-13 | Optional owner-operated local or internet server integration. | Medium for content/data; high for secure updates/actions | Stage content synchronization first, then controlled updates and actions. |
+| FR-14 | Hand gesture or movement recognition for user actions. | Medium–high, uncertain on Zero 2 W | Experiment with one or two intentional gestures after stability. |
+| FR-15 | Alexa voice interaction. | Medium–high integration effort | Defer until there is a clear use case and a safe shared action API. |
+| FR-16 | Configurable digital mat (passe-partout) in gallery mode. | Implemented | Solid, adaptive and adaptive_edges visually accepted on Pi 3B+; resource validation pending. |
+| FR-17 | Manual and ambient-adaptive display brightness. | Low–medium, monitor-dependent | Evaluate backlight control on the actual display before selecting a sensor or software fallback. |
+
+### FR-10 — Mirror information
+
+- Optional, individually configurable overlays rendered above mirror video:
+  local time first, temperature (room sensor or external weather, explicitly
+  differentiated), and calendar/next appointments as a lower-priority option.
+  Keep artwork-only gallery presentation unchanged.
+- Use readable, unobtrusive placement and configurable visibility; the
+  reflected video must remain the main content. Decide layout, units,
+  timezone, data provider and refresh intervals later.
+- Clock works offline. External data is optional, refreshed infrequently
+  and cached with stale/unavailable indication. Calendar access requires
+  explicit authorization; avoid exposing private appointment details by default.
+- Proposed acceptance: toggles affect only mirror overlays, time follows
+  configured timezone, unavailable data does not interrupt video or gallery,
+  and FPS/CPU/RSS remain within the agreed hardware budget.
+
+### FR-11 — Camera illumination
+
+- Optional diffuse front-facing visible light to improve image detail under
+  low ambient illumination. Support off, manual adjustable brightness and
+  eventually automatic intensity. The option must work without internet.
+- Experiment with an independent lamp first to compare visual quality,
+  noise, exposure, detection behavior and power before designing integrated
+  LEDs. Prefer subtle illumination, avoid glare/direct bright light and
+  rapid brightness changes. The gallery normally keeps the light off
+  unless a deliberately selected low-light detection policy requires it.
+- Automatic control can use a dedicated ambient light sensor or low-rate
+  camera brightness metrics after feasibility checks. Account for auto
+  exposure, illumination changes affecting foreground calibration, and
+  flicker/banding from PWM; smooth changes and validate hysteresis.
+- Proposed acceptance: both manual and automatic modes (if adopted) improve
+  usable image quality, do not create false mirror triggers, avoid visible
+  flicker/banding, obey safe electrical/thermal limits and fail safely.
+  Exact LED, driver, power supply, electrical design and sensor are TBD.
+
+### FR-12 — Local web management
+
+- An optional lightweight HTTP service on Art Mirror provides a responsive
+  browser page usable from a phone or computer on the same trusted LAN/Wi-Fi,
+  without needing a touchscreen, separate app, internet or external account.
+- Initial scope: status (gallery/mirror, camera availability, version), read
+  and update validated settings (interval, order, fit, detection threshold,
+  camera/profile, later overlay and lighting preferences), persist settings,
+  and request an application restart. Distinguish applied settings from
+  settings that require restart. Optional future image upload/catalog
+  management is not part of the initial proposal.
+- Local network access alone is not authorization. Require authentication,
+  authorization for changes/restart, input validation, CSRF protection for
+  browser mutations, and a safe recovery path. Do not expose the panel
+  directly to the internet. Do not provide a terminal or unrestricted commands.
+- Proposed acceptance: an authorized phone can view/edit valid settings and
+  restart the application; invalid or unauthorized requests are rejected;
+  committed configuration survives restart; unreachable or disabled web
+  service does not disrupt gallery/mirror operation. Measure memory and
+  concurrent request impact.
+
+### FR-13 — Owner-operated server integration
+
+- Optionally connect to a user-operated server on the local network or internet
+  to fetch authorized images/collections and structured display data. Download
+  only changed assets to bounded local storage; validate type/size/integrity,
+  publish complete files atomically and retain useful cached artwork offline.
+- Later stages: discover and download versioned application updates; install
+  only verified authorized releases with rollback/recovery; expose a small
+  catalog of user-requested actions executed by the owner-operated server
+  through an authenticated API and display structured results when appropriate.
+- Keep content synchronization, software updates and user-triggered server
+  actions distinct. Do not interpret network data as shell commands, allow
+  arbitrary script execution, or expose an unrestricted remote shell.
+  Use authenticated, encrypted transport where appropriate, scoped credentials,
+  action allowlists, timeouts, audit logs and confirmation for disruptive
+  operations; no public inbound management port is required by default.
+- Proposed acceptance: sync survives network loss and partial/corrupt
+  downloads without interrupting local gallery, server data failure does not
+  block rendering, unauthorized actions/updates are rejected, and any
+  interrupted update can recover to the previous working version. Server
+  protocol, update distribution, hosting and permitted actions are TBD.
+
+### FR-14 — Gesture interaction
+
+- Optional local recognition of deliberate user hand movements in mirror
+  mode to invoke a small set of agreed actions (e.g. next artwork selection,
+  toggle overlay or lighting, return to gallery). Do not conflate ordinary
+  proximity motion with a gesture; define behavior, feedback and cooldown
+  before implementation.
+- Begin with a simple single-gesture experiment and compare OpenCV-based cues
+  with lightweight hand-landmark inference only if needed. Reuse the existing
+  capture, do not add a second camera session, avoid continuous gesture
+  analysis in gallery mode and avoid biometric identity recognition.
+- Proposed acceptance: intended gestures trigger once; ordinary motion,
+  reflections and bystanders do not frequently trigger actions; processing
+  is local, bounded and does not reduce mirror fluidity below the agreed
+  budget. Gesture set, model, accessibility and confidence thresholds TBD.
+
+### FR-15 — Alexa integration
+
+- Optional voice control through a supported Alexa integration, initially for
+  a few useful commands (e.g. change artwork, toggle mirror information or
+  lighting, request status). Reuse validated application actions rather than
+  build a separate control mechanism. No on-device microphone or continuous
+  recording is required by this proposal.
+- Compare an existing home automation bridge with a custom/smart-home Skill
+  and an authenticated service; evaluate account linking, internet dependency,
+  regional availability, maintenance and cost at the time of implementation.
+- Proposed acceptance: authorized commands have predictable outcomes and
+  feedback; failures or unavailable internet do not stop the local device.
+  Do not expose arbitrary commands, sensitive calendar data or camera frames
+  to Alexa. Defer if voice does not add enough value over the web interface.
+
+### FR-16 — Configurable digital mat
+
+- Optional gallery-only mat with configurable hexadecimal RGB color and
+  symmetric margin. Initial SDL3 implementation uses a `mat` JSON object:
+  `enabled` defaults to false, `color_mode` to `solid`, `color` to #EAE4D8,
+  and `margin_percent`
+  to 10 (0–30 inclusive), measured from the shorter logical display side.
+  Round down to whole pixels on each edge. Missing or disabled mat preserves
+  the previous output; an enabled mat with SDL2 is a configuration error.
+  `color_mode` accepts `solid` (configured color), `adaptive` (a single
+  subdued RGB color derived from the artwork perimeter), or
+  `adaptive_edges` (smooth independent extensions from all four actual
+  edges, preserving shared corner colors). Sample only when presenting
+  artwork; regenerate the edge texture on layout changes without sampling
+  again. Use configured color if sampling fails or no usable samples
+  exist, and for transparent edge samples. Do not change artwork size or proportions.
+  Independent margins and presets remain future options.
+- With the mat enabled, always use proportional contain fitting inside the
+  remaining artwork viewport, preserving all source edges (including poster
+  text), aspect ratio and rotation. Extra space uses the mat color. The
+  configured cover/contain/auto mode still applies to unframed artwork and
+  mirror video. Reject invalid margins that leave no usable image area.
+  Persist validated preferences.
+- Proposed acceptance: gallery artwork displays correctly in portrait and
+  landscape with or without a mat; the live mirror remains fullscreen;
+  switching modes restores the same artwork and its mat; no additional
+  per-frame processing or material resource increase in the static gallery.
+
+### FR-17 — Display brightness
+
+- Optional fixed manual brightness and automatic ambient-light adaptation
+  with independent gallery and mirror settings. Prefer real monitor
+  backlight adjustment when supported; assess a low-rate optional ambient
+  sensor (e.g. BH1750) before choosing hardware.
+- Evaluate monitor-specific control such as DDC/CI over HDMI and a distinct
+  software dimming fallback only if needed. Software dimming changes displayed
+  pixel intensity and is not equivalent to controlling the physical backlight.
+- Keep camera illumination (FR-11) independent. Smooth brightness changes,
+  use hysteresis and a bounded update rate, and check interaction with camera
+  exposure and foreground detection. On sensor/control failure retain a
+  usable brightness and manual override; never interrupt gallery or mirror.
+- Proposed acceptance: readable, comfortable artwork in representative
+  daylight and evening conditions; manual override works; no visible
+  brightness oscillation or unwanted mode switches; unsupported monitors
+  remain usable; CPU/RSS and mirror FPS stay within the target budget.
+  Brightness limits, control mechanism and sensor remain TBD.
 
 ## Pending Decisions
 
@@ -175,3 +366,13 @@ Requirement changes are recorded in the revision history and reflected in relate
 | 10 | Camera-first motion activation, approximate 60 cm calibrated zone, four-second inactivity timeout reset by qualifying motion; static presence and additional sensors deferred. |
 | 11 | Camera-driven mode defaults to the independent OpenCV absdiff detector. Entry uses calibrated foreground coverage rather than requiring consecutive large frame differences; mirror maintenance remains movement-based. Rearm prevents stationary retriggering. The foreground threshold is configurable. |
 | 12 | Consolidate detection on OpenCV and remove custom Python/NumPy algorithms and exclusive tests/examples. Select 65% default connected foreground area after Pi 3B+/C920 trials. Separate stability and minimum hardware validation remain open. |
+| 13 | Record future FR-10–15 proposals (mirror overlays, illumination, local management website, optional server integration, gestures and Alexa) with preliminary priorities and evaluation criteria. No implementation commitment or MVP scope change. |
+| 14 | Record configurable digital mat (FR-16) and ambient-adaptive display brightness (FR-17) as future gallery aesthetics proposals. Monitor and sensor compatibility remain unverified. |
+| 15 | Clarify FR-09 dedicated startup, graceful shutdown, bounded restart and rollback acceptance for T14. Native service validation remains pending. |
+| 16 | Select the initial FR-16 mat settings, SDL3 scope, symmetric short-side percentage, and backward-compatible disabled default. |
+| 17 | T12.3: evaluate bounded camera entry hysteresis and one negative sample tolerance, with deliberate movement starting a new close-range candidate after stationary timeout. Initially test 65% coverage and retain the four-second exit. Pi responsiveness remains unaccepted. |
+| 18 | Use 60% provisional entry coverage (55% hold, 45% rearm) after the owner reported excessive range and lateral misses at 55%. Defer spatial discrimination and latency improvements; resume dedicated deployment work. This is a development default, not verified proximity accuracy. |
+| 19 | T25: enabled digital mat always uses contain to preserve the entire artwork, superseding the initial inset cover/auto behavior after owner reported cut-off poster text. Unframed artwork and mirror fitting remain unchanged. |
+| 20 | T25: add optional adaptive mat color, preserving the default solid color and complete artwork geometry. |
+| 21 | T25: add optional adaptive edge color extensions, preserving the solid and single-color adaptive modes. |
+| 22 | Increase provisional entry threshold to 63% (58% hold, 47.25% rearm) after excessive range at 60%; physical retest pending. |

@@ -1,0 +1,37 @@
+[Unit]
+Description=Art Mirror dedicated display (%i)
+After=systemd-user-sessions.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=%i
+WorkingDirectory=/home/%i/art-mirror
+RuntimeDirectory=art-mirror-%i
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/art-mirror-%i
+Environment=PYTHONPATH=/home/%i/art-mirror/src
+Environment=PYTHONUNBUFFERED=1
+Environment=SDL_VIDEODRIVER=kmsdrm
+Environment=SDL_KMSDRM_DEVICE_INDEX=0
+Environment=SDL_RENDER_DRIVER=opengl
+Environment=SDL_CAMERA_DRIVER=v4l2
+UnsetEnvironment=DISPLAY WAYLAND_DISPLAY
+
+# Never intentionally take over a running desktop.
+ExecCondition=/usr/bin/test %i != root
+ExecCondition=/bin/sh -c '/usr/bin/systemctl get-default | /usr/bin/grep -qx multi-user.target && ! /usr/bin/systemctl is-active --quiet display-manager.service'
+ExecStart=/home/%i/art-mirror/.venv/bin/python -m art_mirror --renderer sdl3 --motion --detector opencv-absdiff --foreground-percent 63 --camera 0 --camera-profile lightweight --rotation 90
+
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGINT
+SuccessExitStatus=130
+TimeoutStopSec=15s
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

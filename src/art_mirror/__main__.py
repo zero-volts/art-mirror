@@ -76,6 +76,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     try:
         config = load_config(args.config)
+        if config.mat.enabled and args.renderer != "sdl3":
+            raise ConfigError("Digital mat requires --renderer sdl3")
         try:
             paths = discover_images(config.images_directory)
         except CatalogError as error:
@@ -87,8 +89,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     config.auto_crop_limit_percent)
         gallery = Gallery(paths, order=config.order)
         renderer_class = SDL3Renderer if args.renderer == "sdl3" else SDLRenderer
+        renderer_options = {"mat": config.mat} if args.renderer == "sdl3" else {}
         renderer = renderer_class(fullscreen=not args.windowed, rotation=args.rotation,
-                                  fit=config.fit, auto_crop_limit_percent=config.auto_crop_limit_percent)
+                                  fit=config.fit, auto_crop_limit_percent=config.auto_crop_limit_percent,
+                                  **renderer_options)
         if args.motion:
             try:
                 minimum = (DEFAULT_FOREGROUND_PERCENT if args.foreground_percent is None

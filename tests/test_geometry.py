@@ -3,7 +3,7 @@ import unittest
 
 from art_mirror.geometry import (adaptive_fit, bounded_texture_size, contain_rect,
                                  cover_crop_percent, cover_rect, destination_rect,
-                                 fit_size, logical_size)
+                                 fit_size, inset_size, logical_size)
 
 
 class CoverRectTests(unittest.TestCase):
@@ -128,6 +128,33 @@ class ContainTests(unittest.TestCase):
         for angle in (90, 270):
             self.assertEqual(contain_rect(1600, 900, 1600, 900, angle),
                              (350, 197, 900, 506))
+
+
+class MatGeometryTests(unittest.TestCase):
+    def test_equal_pixel_margins(self):
+        self.assertEqual(inset_size(900, 1600, 10), (720, 1420))
+        self.assertEqual(inset_size(1600, 900, 10), (1420, 720))
+
+    def test_rotated_and_unrotated_destination(self):
+        self.assertEqual(destination_rect(900, 1600, margin_percent=10), (90, 90, 720, 1420))
+        for rotation in (90, 270):
+            self.assertEqual(destination_rect(1600, 900, rotation, margin_percent=10),
+                             (440, -260, 720, 1420))
+            self.assertEqual(contain_rect(1600, 900, 1600, 900, rotation, margin_percent=10),
+                             (440, 247.5, 720, 405))
+
+    def test_small_and_odd_outputs_remain_usable(self):
+        self.assertEqual(inset_size(1, 1, 30), (1, 1))
+        self.assertEqual(inset_size(901, 1601, 30), (361, 1061))
+
+    def test_auto_fit_uses_inset_aspect_ratio(self):
+        self.assertEqual(adaptive_fit(960, 1280, 900, 1600)[0], "cover")
+        self.assertEqual(adaptive_fit(960, 1280, *inset_size(900, 1600, 30))[0], "contain")
+
+    def test_invalid_margin_rejected(self):
+        for margin in (-1, 31, True, float("nan"), float("inf"), "10"):
+            with self.subTest(margin=margin), self.assertRaises(ValueError):
+                inset_size(900, 1600, margin)
 
 
 class RotationTests(unittest.TestCase):
